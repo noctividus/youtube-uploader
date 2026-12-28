@@ -1,5 +1,6 @@
 """Offline self-check used by the local build, with isolated disposable state."""
 import json
+import subprocess
 import traceback
 from pathlib import Path
 
@@ -14,7 +15,9 @@ def run(directory: str) -> int:
         from google.oauth2.credentials import Credentials
         from google_auth_oauthlib.flow import InstalledAppFlow
         from .config import Settings, WebhookEndpoint, load_settings, save_settings
+        from .drive import drive_api
         from .main import Controller, tray_icon
+        from .transcription import ffmpeg_exe, setup_cuda_dlls
         from .youtube import CredentialStore, youtube_api, SCOPES
 
         settings = Settings(vmix_enabled=False, notifications=False,
@@ -38,6 +41,22 @@ def run(directory: str) -> int:
         assert 308 not in api._http.http.redirect_codes
         assert {301, 302, 303, 307}.issubset(api._http.http.redirect_codes)
         api.close()  # Building from bundled discovery data makes no network call.
+        d_api = drive_api(Credentials(token="offline-self-test"))
+        assert d_api.files() is not None
+        d_api.close()
+        setup_cuda_dlls()
+        import ctranslate2
+        import faster_whisper
+        import numpy
+        import onnxruntime
+        assert hasattr(ctranslate2, "get_cuda_device_count")
+        assert (Path(faster_whisper.__file__).parent / "assets" / "silero_vad_v6.onnx").is_file()
+        assert numpy is not None and onnxruntime is not None
+        ff = Path(ffmpeg_exe())
+        assert ff.is_file(), f"Bundled ffmpeg missing: {ff}"
+        proc = subprocess.run([str(ff), "-version"], capture_output=True, timeout=15,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        assert proc.returncode == 0, f"ffmpeg -version failed: {proc.stderr}"
         app = QApplication([])
         app.setApplicationName("vMix YouTube Uploader Packaging Check")
         app.setQuitOnLastWindowClosed(False)
@@ -53,8 +72,12 @@ def run(directory: str) -> int:
         assert not errors, errors
         assert (destination / "queue.sqlite3").is_file()
         assert (destination / "webhooks.sqlite3").is_file()
-        report.write_text(json.dumps({"ok": True, "checks": ["tray", "icon", "worker", "sqlite", "watchdog",
-            "google-discovery", "oauth-imports", "windows-credential-manager", "encrypted-webhook-settings"]}, indent=2), encoding="utf-8")
+        report.write_text(json.dumps({"ok": True, "checks": [
+            "tray", "icon", "worker", "sqlite", "watchdog",
+            "google-discovery", "google-drive-discovery", "oauth-imports",
+            "windows-credential-manager", "encrypted-webhook-settings",
+            "faster-whisper", "silero-vad-onnx", "bundled-ffmpeg",
+        ]}, indent=2), encoding="utf-8")
         return 0
     except Exception:
         report.write_text(json.dumps({"ok": False, "error": traceback.format_exc()}, indent=2), encoding="utf-8")

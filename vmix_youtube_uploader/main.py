@@ -102,6 +102,8 @@ class Controller(QObject):
         self.worker.upload_progress.connect(self.upload_progress_changed)
         self.worker.upload_outcome.connect(self.upload_finished)
         self.worker.webhook_status.connect(self.webhook_status_changed)
+        self.worker.transcription_progress.connect(self.transcription_progress_changed)
+        self.worker.drive_folders.connect(self.drive_folders_received)
         self.timer = QTimer(self)
         self.timer.setInterval(2000)
         self.timer.timeout.connect(self.present_next)
@@ -179,6 +181,7 @@ class Controller(QObject):
         self.settings_window.webhook_status.setText(self.webhook_status_text)
         self.settings_window.set_youtube_state(self.youtube_state)
         self.settings_window.youtube_requested.connect(lambda payload: self.worker.submit("youtube", payload))
+        self.settings_window.drive_folders_requested.connect(lambda payload: self.worker.submit("list_drive_folders", payload))
         self.settings_window.vmix_connection.setText(self.vmix_status_text)
         self.settings_window.vmix_test_requested.connect(lambda url: self.worker.submit("vmix_test", url))
         self.settings_window.saved.connect(lambda settings: self.worker.submit("settings", settings))
@@ -189,6 +192,17 @@ class Controller(QObject):
         self.webhook_status_text = message
         if self.settings_window:
             self.settings_window.webhook_status.setText(message)
+
+    @Slot(object)
+    def drive_folders_received(self, payload):
+        if self.settings_window:
+            self.settings_window.receive_drive_folders(payload)
+
+    @Slot(object)
+    def transcription_progress_changed(self, payload):
+        self.queue_window.set_transcription_progress(payload)
+        if self.review_window and self.review_window.isVisible():
+            self.review_window.set_transcription_progress(payload)
 
     @Slot(object)
     def youtube_state_changed(self, state):

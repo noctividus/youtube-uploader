@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from .formats import DEFAULT_EXTENSIONS, EXTENSION_CHOICES
 
 DEFAULT_DESCRIPTION = "Recorded at the Adventurers' Club of Los Angeles."
+DEFAULT_TRANSCRIPTION_MODEL = "large-v3-turbo"
 WEBHOOK_EVENTS = {
     "recording_started": "Recording Started",
     "recording_finished": "Recording Finished",
@@ -81,6 +82,12 @@ class Settings:
     vmix_enabled: bool = True
     vmix_url: str = "http://127.0.0.1:8088/api/"
     vmix_poll_seconds: int = 2
+    transcription_enabled: bool = True
+    transcription_delay_minutes: int = 5
+    transcription_model: str = DEFAULT_TRANSCRIPTION_MODEL
+    transcription_language: str = ""
+    drive_folder_id: str = ""
+    drive_folder_name: str = ""
 
     def validate(self) -> None:
         if type(self.vmix_enabled) is not bool:
@@ -115,6 +122,16 @@ class Settings:
             raise ValueError("Notification and scanning settings must be booleans.")
         if not isinstance(self.description, str):
             raise ValueError("Default description must be text.")
+        if type(self.transcription_enabled) is not bool:
+            raise ValueError("Transcription enabled must be a boolean.")
+        if type(self.transcription_delay_minutes) is not int or not 0 <= self.transcription_delay_minutes <= 1440:
+            raise ValueError("Transcription delay must be between 0 and 1440 minutes.")
+        if not isinstance(self.transcription_model, str) or not self.transcription_model.strip():
+            raise ValueError("Transcription model must be a non-empty model name.")
+        if not isinstance(self.transcription_language, str) or len(self.transcription_language.strip()) > 16:
+            raise ValueError("Transcription language must be empty (auto-detect) or a short language code.")
+        if not isinstance(self.drive_folder_id, str) or not isinstance(self.drive_folder_name, str):
+            raise ValueError("Google Drive folder settings must be text.")
 
 
 def load_settings(path: Path) -> Settings:

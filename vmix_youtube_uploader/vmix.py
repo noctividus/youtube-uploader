@@ -119,9 +119,10 @@ class VmixMonitor:
         self.previous = state
         return stopped
 
-    def check_completed(self) -> None:
+    def check_completed(self) -> list[int]:
         # No stability timer. The API confirmed stop; wait only for an accessible,
         # nonempty file and verify it did not change during fingerprinting.
+        completed: list[int] = []
         for record_id in list(self.finalizing):
             record = self.database.get(record_id)
             if not record.path:
@@ -147,8 +148,10 @@ class VmixMonitor:
                     continue
                 self.database.ready(bound_id, fingerprint)
                 self.finalizing.remove(record_id)
+                completed.append(bound_id)
             except OSError:
                 continue
+        return completed
 
     def confirm_interrupted(self, record_id: int) -> int:
         """Explicitly verify an interrupted vMix recording and mark it ready for review."""

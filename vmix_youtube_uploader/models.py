@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
+
 class Status(StrEnum):
     DETECTING = "Detecting"
     WAITING = "Waiting for File Completion"
@@ -72,3 +73,13 @@ class Recording:
     vmix_state: str = ""
     current_attempt: str = ""
     upload_ambiguous: bool = False
+    transcription_status: str = "none"
+    transcription_due_at: str | None = None
+    transcription_progress: float = 0.0
+    transcription_error: str | None = None
+    transcript_txt: str | None = None
+    transcript_srt: str | None = None
+    transcript_json: str | None = None
+    drive_status: str = "none"
+    drive_folder_url: str | None = None
+    drive_error: str | None = None
