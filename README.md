@@ -78,9 +78,29 @@ Open **Settings** from the system tray menu or the Queue window header:
 | **Files** | Watched recording folders and allowed file extensions (used only when vMix trigger is disabled). |
 | **Triggers** | **vMix** (default): enable/disable vMix mode, API URL (default `http://127.0.0.1:8088/api/`), poll interval, and live **Test connection**. **Stability Trigger** (filesystem mode only): stability period (default 60s) and periodic scan interval. |
 | **Webhooks** | Add/remove HTTP endpoints, encrypted custom auth headers (e.g. `Authorization: Bearer ...`, `X-API-Key`), and subscribed lifecycle events (`recording_detected`, `recording_completed`, `upload_started`, `upload_completed`, `upload_failed`, `error`). |
-| **General** | Tray notifications toggle and default video description template. |
+| **General** | Tray notifications toggle, default video description template, and **Updates** (automatic update checks, current version, last checked time, **Check for updates now**). |
 | **YouTube** | Import Desktop OAuth client JSON, **Connect / Refresh channel**, view connected channel, or **Disconnect**. |
 | **Transcription & Drive** | Enable/disable automatic transcription, post-recording delay (minutes), Whisper model (`large-v3-turbo`, `large-v3`, `medium`, `small`, `base`, or custom), optional language code (blank = auto-detect), and **Browse Google Drive…** folder picker with live `<Folder>/<YYYYMMDD> Transcripts` preview. |
+
+---
+
+## Updates
+
+The app can check [GitHub Releases](https://github.com/noctividus/youtube-uploader/releases) for a newer version and update itself after you agree.
+
+- **When it checks:** about 15 seconds after startup, then every 24 hours, if **Settings → General → Updates → Automatically check for updates** is on (the default). Use **Check for updates now** there, or **Check for Updates…** in the tray menu, at any time. Checks run in the background and never block the queue.
+- **When a newer stable release exists:** a dialog shows the new version, the release notes, and the download size, with **Update now**, **Later**, and **Skip this version**. **Skip this version** hides that version (and older ones) from automatic checks; a manual check still shows it. Drafts and prereleases are ignored.
+- **Update now** downloads the Setup installer into the app data folder (`updates\<version>\`), showing progress. **Cancel download** stops it, and **Retry** resumes the partial download. The app then downloads `SHA256SUMS.txt` and checks the installer's SHA-256. If the checksum does not match, the file is deleted and nothing is installed.
+- **Busy work:** if a YouTube upload, queued approved upload, transcription, or Google Drive upload is running, the app does not close it. It asks whether to **Install when finished** or **Postpone update**. Nothing about the update changes queue or approval state.
+- **Install:** the app starts a small helper, shuts down cleanly, and the helper runs the verified installer silently (`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH=1`). Setup replaces the program files, keeps your settings, history, and credentials, and relaunches the app. The installer log is `updates\<version>\install.log`.
+- **Portable copies** (extracted from the portable ZIP) and runs from source do not run the installer. The dialog instead offers **Open release page** and **Download portable ZIP** (also checksum-verified, saved in the updates folder). Close the app and replace the program files with the new ZIP contents.
+- Nothing is downloaded or installed unless you click **Update now** (or **Download portable ZIP**).
+
+Diagnostic check (prints JSON; the frozen app can write it to a file because it has no console):
+
+```powershell
+.\dist\vMixYouTubeUploader\vMixYouTubeUploader.exe --check-update C:\temp\update-check.json
+```
 
 ---
 
@@ -134,3 +154,7 @@ The build script verifies pinned dependencies in `requirements-build.lock`, runs
 - **Transcription running slowly (CPU fallback):** Check `logs\uploader.log` for CUDA initialization details. An NVIDIA GPU with a current CUDA 12-compatible driver is required for `float16` GPU acceleration; otherwise the engine automatically falls back to CPU `int8`.
 - **Ambiguous upload failure ("I checked YouTube Studio…"):** If a network drop or restart occurs mid-upload and the resumable session cannot be verified, the app blocks automatic retries to prevent duplicate videos. Check YouTube Studio first, then check the confirmation box in the Review window if you want to retry.
 - **Logs & state location:** Click **View Logs** in the tray menu, or open `%LOCALAPPDATA%\vMix YouTube Uploader\vMix YouTube Uploader\logs\uploader.log`.
+- **Update check fails or says rate limited:** Update checks use the unauthenticated public GitHub API, which limits requests per IP address. Wait and try **Check for updates now** later, or download the release from the [releases page](https://github.com/noctividus/youtube-uploader/releases). Network or certificate errors are logged in `logs\uploader.log`.
+- **SHA-256 verification failed:** The downloaded installer did not match `SHA256SUMS.txt` and was deleted. Try again; if it repeats, download the installer manually from the releases page.
+- **Update downloaded but not installed:** If you chose **Postpone update** while work was running, use **Check for Updates…** later to install the already downloaded and verified installer.
+- **Portable copy offers the release page instead of Update now:** Only copies installed with Setup can update themselves. Download the new portable ZIP and replace the app files while the app is closed.

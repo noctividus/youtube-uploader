@@ -26,7 +26,9 @@ UninstallDisplayIcon={app}\vMixYouTubeUploader.exe
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-CloseApplications=no
+; Restart Manager may close a still-running app during a silent in-app update;
+; the updater only launches Setup after uploads/transcription have finished.
+CloseApplications=yes
 RestartApplications=no
 AppMutex=vMixYouTubeUploader.Running
 Uninstallable=yes
@@ -44,7 +46,15 @@ Name: "{autodesktop}\vMix YouTube Uploader"; Filename: "{app}\vMixYouTubeUploade
 Name: "{userstartup}\vMix YouTube Uploader"; Filename: "{app}\vMixYouTubeUploader.exe"; Tasks: startup
 
 [Run]
-Filename: "{app}\vMixYouTubeUploader.exe"; Description: "Launch vMix YouTube Uploader"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\vMixYouTubeUploader.exe"; Description: "Launch vMix YouTube Uploader"; Flags: nowait postinstall; Check: ShouldLaunchAfterInstall
 
 ; Runtime settings, databases, logs and credentials are outside {app} and are
 ; deliberately retained on uninstall. Never recursively remove user data.
+
+[Code]
+function ShouldLaunchAfterInstall: Boolean;
+begin
+  { Interactive installs keep the "Launch" checkbox. Silent in-app updates pass
+    /RELAUNCH=1 so the updated app starts again after Setup finishes. }
+  Result := (not WizardSilent) or (ExpandConstant('{param:RELAUNCH|0}') = '1');
+end;

@@ -4,7 +4,7 @@
 
 Build and maintain a reliable Windows system-tray application for reviewing completed vMix recordings, transcribing them locally on the host GPU, uploading approved videos to YouTube, uploading transcripts to Google Drive, and delivering authenticated webhooks. See `README.md` for user/developer setup and `docs/architecture.md` for current state, schema, transcription, Drive, and recovery rules. (`docs/project-brief.md` and `docs/implementation-plan.md` remain as historical v0.1 MVP references.)
 
-The user has authorized the local review workflow, vMix integration, YouTube connection/uploads, bundled local GPU transcription (`faster-whisper`), Google Drive dated transcript uploads, authenticated webhook delivery, Copper Cue PySide6 dark UI styling, and local Windows packaging. vMix mode supersedes folder watching and stability timers by default. The local release task uses PyInstaller and Inno Setup; GitHub hosts locally built release assets uploaded manually or by the explicit publish task and must not run builds.
+The user has authorized the local review workflow, vMix integration, YouTube connection/uploads, bundled local GPU transcription (`faster-whisper`), Google Drive dated transcript uploads, authenticated webhook delivery, Copper Cue PySide6 dark UI styling, local Windows packaging, and an in-app GitHub Releases updater that installs only after the user clicks Update now. vMix mode supersedes folder watching and stability timers by default. The local release task uses PyInstaller and Inno Setup; GitHub hosts locally built release assets uploaded manually or by the explicit publish task and must not run builds.
 
 ## Stack and architecture
 
@@ -43,3 +43,7 @@ The user has authorized the local review workflow, vMix integration, YouTube con
 Dependencies and package configuration live in `pyproject.toml`. Run `.\.venv\Scripts\python.exe -m pytest -q` for the offline suite. Live Google authorization, real video uploads, and live Drive uploads require interactive validation by the user; automated tests must never upload to a real channel or Drive account.
 
 Use `scripts/build.ps1` or the VS Code **Uploader: Build Windows release** task for release artifacts in ignored `releases/<version>/`. Maintain `requirements-build.lock` when intentionally upgrading dependencies. The frozen self-check needs a normal Windows desktop/logon session to validate Credential Manager; a sandbox can deny this access. Never bundle local state or credentials. The explicit **Uploader: Build and publish GitHub release** task may push committed source, create a version tag, and publish assets when the user runs it. The build-only task must never publish or tag; do not invoke publication during automated validation.
+
+## Updates
+
+The in-app updater (`updater.py`) must never download or install without an explicit **Update now** click, must verify the installer against the release `SHA256SUMS.txt`, and must not shut the app down while an upload, transcription, or Drive upload is active. It must not modify queue or approval state. Portable copies must not run the installer. See `docs/architecture.md`.

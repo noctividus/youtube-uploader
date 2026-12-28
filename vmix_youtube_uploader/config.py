@@ -88,6 +88,7 @@ class Settings:
     transcription_language: str = ""
     drive_folder_id: str = ""
     drive_folder_name: str = ""
+    auto_check_updates: bool = True
 
     def validate(self) -> None:
         if type(self.vmix_enabled) is not bool:
@@ -132,6 +133,8 @@ class Settings:
             raise ValueError("Transcription language must be empty (auto-detect) or a short language code.")
         if not isinstance(self.drive_folder_id, str) or not isinstance(self.drive_folder_name, str):
             raise ValueError("Google Drive folder settings must be text.")
+        if type(self.auto_check_updates) is not bool:
+            raise ValueError("Automatic update check setting must be a boolean.")
 
 
 def load_settings(path: Path) -> Settings:
