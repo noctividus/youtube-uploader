@@ -1,3 +1,5 @@
+> **Historical note:** This document captures the original v0.1 MVP scope and planning baseline. For current features—including bundled local GPU transcription, Google Drive transcript uploads, interrupted-recording recovery, and the Copper Cue UI theme—see [`README.md`](../README.md) and [`docs/architecture.md`](architecture.md).
+
 # Implementation plan
 
 ## Current checkpoint

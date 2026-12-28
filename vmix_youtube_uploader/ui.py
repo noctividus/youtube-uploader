@@ -4,10 +4,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-    QFileDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QProgressBar, QPushButton, QScrollArea, QSpinBox, QTableWidget,
     QTabWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
 )
@@ -16,6 +16,7 @@ from .config import DEFAULT_TRANSCRIPTION_MODEL, Settings, WebhookEndpoint, WEBH
 from .drive import date_subfolder_name
 from .formats import EXTENSION_CHOICES
 from .models import Recording, Status
+from .theme import PALETTE, set_button_variant, set_widget_role, status_color, transcript_color
 
 
 def size_text(size: int) -> str:
@@ -66,10 +67,12 @@ class DriveFolderDialog(QDialog):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setWindowTitle("Choose Google Drive Folder")
-        self.resize(480, 420)
+        self.resize(520, 440)
         self.selected_folder: tuple[str, str] | None = None
         self.stack: list[tuple[str, str]] = [("root", "My Drive")]
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(10)
 
         nav = QHBoxLayout()
         self.up_button = QPushButton("Up")
@@ -78,6 +81,7 @@ class DriveFolderDialog(QDialog):
         nav.addWidget(self.up_button)
         self.path_label = QLabel("My Drive")
         self.path_label.setTextFormat(Qt.TextFormat.PlainText)
+        set_widget_role(self.path_label, "mono")
         nav.addWidget(self.path_label, 1)
         layout.addLayout(nav)
 
@@ -93,6 +97,7 @@ class DriveFolderDialog(QDialog):
 
         self.status_label = QLabel("Loading folders…")
         self.status_label.setWordWrap(True)
+        set_widget_role(self.status_label, "muted")
         layout.addWidget(self.status_label)
 
         self.list_widget = QListWidget()
@@ -107,6 +112,7 @@ class DriveFolderDialog(QDialog):
         buttons.addWidget(self.open_button)
         buttons.addStretch()
         self.select_button = QPushButton("Select Folder")
+        set_button_variant(self.select_button, "primary")
         self.select_button.clicked.connect(self.choose_folder)
         buttons.addWidget(self.select_button)
         cancel = QPushButton("Cancel")
@@ -182,6 +188,8 @@ class WebhookEditor(QGroupBox):
     def __init__(self, endpoint: WebhookEndpoint | None = None):
         super().__init__("Webhook endpoint")
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(8)
         row = QHBoxLayout()
         self.url = QLineEdit(endpoint.url if endpoint else "")
         self.url.setPlaceholderText("https://example.com/webhook")
@@ -189,6 +197,7 @@ class WebhookEditor(QGroupBox):
         row.addWidget(QLabel("Endpoint"))
         row.addWidget(self.url)
         remove = QPushButton("Remove")
+        set_button_variant(remove, "danger")
         remove.clicked.connect(lambda: self.remove_requested.emit(self))
         row.addWidget(remove)
         layout.addLayout(row)
@@ -228,6 +237,7 @@ class WebhookEditor(QGroupBox):
         row.addWidget(header_name)
         row.addWidget(header_value)
         remove = QPushButton("Remove header")
+        set_button_variant(remove, "danger")
         row.addWidget(remove)
         entry = (container, header_name, header_value)
         self.header_rows.append(entry)
@@ -247,20 +257,25 @@ class SettingsWindow(QDialog):
     def __init__(self, settings: Settings):
         super().__init__()
         self.setWindowTitle("Settings - vMix YouTube Uploader")
-        self.resize(650, 680)
+        self.resize(720, 720)
         self._drive_folder_id = settings.drive_folder_id
         self._drive_folder_name = settings.drive_folder_name
         self._drive_dialog: DriveFolderDialog | None = None
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(12)
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs)
 
         files = QWidget()
         files_layout = QVBoxLayout(files)
+        files_layout.setContentsMargins(14, 14, 14, 14)
+        files_layout.setSpacing(10)
         self.tabs.addTab(files, "Files")
         files_layout.addWidget(QLabel("Recording folders (files directly in these folders):"))
         files_mode_note = QLabel("Folder and extension settings apply only when the vMix trigger is disabled.")
         files_mode_note.setWordWrap(True)
+        set_widget_role(files_mode_note, "muted")
         files_layout.addWidget(files_mode_note)
         self.directories = QListWidget()
         self.directories.addItems(settings.directories)
@@ -269,6 +284,7 @@ class SettingsWindow(QDialog):
         add = QPushButton("Add folder…")
         add.clicked.connect(self.add_folder)
         remove = QPushButton("Remove selected folder")
+        set_button_variant(remove, "danger")
         remove.clicked.connect(lambda: self.directories.takeItem(self.directories.currentRow()))
         buttons.addWidget(add)
         buttons.addWidget(remove)
@@ -288,6 +304,8 @@ class SettingsWindow(QDialog):
 
         triggers = QWidget()
         triggers_layout = QVBoxLayout(triggers)
+        triggers_layout.setContentsMargins(14, 14, 14, 14)
+        triggers_layout.setSpacing(10)
         self.tabs.addTab(triggers, "Triggers")
         stability_group = QGroupBox("Stability Trigger")
         form = QFormLayout(stability_group)
@@ -328,6 +346,7 @@ class SettingsWindow(QDialog):
         vmix_layout.addRow(self.vmix_test_status)
         vmix_note = QLabel("Recording starts add the primary recording to the queue. Recording stops open its upload window. No watched folder or stability timer is needed; the API must provide a filename accessible on this computer.")
         vmix_note.setWordWrap(True)
+        set_widget_role(vmix_note, "muted")
         vmix_layout.addRow(vmix_note)
         self.vmix_enabled.toggled.connect(lambda enabled: stability_group.setEnabled(not enabled))
         stability_group.setEnabled(not settings.vmix_enabled)
@@ -336,9 +355,12 @@ class SettingsWindow(QDialog):
 
         webhooks = QWidget()
         webhooks_layout = QVBoxLayout(webhooks)
+        webhooks_layout.setContentsMargins(14, 14, 14, 14)
+        webhooks_layout.setSpacing(10)
         self.tabs.addTab(webhooks, "Webhooks")
         webhook_note = QLabel("Send JSON event notifications to your endpoints. Add headers such as Authorization: Bearer your-token or X-API-Key. Header values are encrypted for your Windows account when you Save. Use HTTPS for remote endpoints.")
         webhook_note.setWordWrap(True)
+        set_widget_role(webhook_note, "muted")
         webhooks_layout.addWidget(webhook_note)
         self.webhook_status = QLabel()
         self.webhook_status.setWordWrap(True)
@@ -359,6 +381,8 @@ class SettingsWindow(QDialog):
 
         general = QWidget()
         general_layout = QVBoxLayout(general)
+        general_layout.setContentsMargins(14, 14, 14, 14)
+        general_layout.setSpacing(10)
         self.tabs.addTab(general, "General")
         form = QFormLayout()
         self.notifications = QCheckBox("Show tray notifications")
@@ -373,9 +397,12 @@ class SettingsWindow(QDialog):
 
         youtube_tab = QWidget()
         youtube_form = QFormLayout(youtube_tab)
+        youtube_form.setContentsMargins(14, 14, 14, 14)
+        youtube_form.setSpacing(10)
         self.tabs.addTab(youtube_tab, "YouTube")
         note = QLabel("Enable YouTube Data API v3 and Google Drive API in your Google Cloud project, then download an OAuth client JSON for a Desktop app. Import it here and connect your account. Connection changes take effect immediately.")
         note.setWordWrap(True)
+        set_widget_role(note, "muted")
         youtube_form.addRow(note)
         self.youtube_channel = QLabel("Not connected")
         self.youtube_channel.setTextFormat(Qt.TextFormat.PlainText)
@@ -389,18 +416,23 @@ class SettingsWindow(QDialog):
         self.youtube_import.clicked.connect(self.import_youtube_client)
         youtube_form.addRow(self.youtube_import)
         self.youtube_connect = QPushButton("Connect / Refresh channel")
+        set_button_variant(self.youtube_connect, "primary")
         self.youtube_connect.clicked.connect(lambda: self.youtube_requested.emit(("connect", None)))
         youtube_form.addRow(self.youtube_connect)
         self.youtube_disconnect = QPushButton("Disconnect")
+        set_button_variant(self.youtube_disconnect, "danger")
         self.youtube_disconnect.clicked.connect(lambda: self.youtube_requested.emit(("disconnect", None)))
         youtube_form.addRow(self.youtube_disconnect)
         privacy_note = QLabel("Uploads default to Private. You confirm the channel, title, description and privacy before each upload. Unverified Google API projects may be restricted to private uploads.")
         privacy_note.setWordWrap(True)
+        set_widget_role(privacy_note, "muted")
         youtube_form.addRow(privacy_note)
 
         transcription_tab = QWidget()
         transcription_layout = QVBoxLayout(transcription_tab)
-        self.tabs.addTab(transcription_tab, "Transcription & Drive")
+        transcription_layout.setContentsMargins(14, 14, 14, 14)
+        transcription_layout.setSpacing(12)
+        self.tabs.addTab(transcription_tab, "Transcription && Drive")
         whisper_group = QGroupBox("Local GPU Transcription (faster-whisper)")
         whisper_form = QFormLayout(whisper_group)
         self.transcription_enabled = QCheckBox("Automatically transcribe completed recordings")
@@ -421,6 +453,7 @@ class SettingsWindow(QDialog):
         whisper_form.addRow("Language (optional)", self.transcription_language)
         whisper_note = QLabel("Uses the host GPU (CUDA float16) with automatic CPU fallback. Writes .txt, .srt, and .words.json next to each recording without modifying the source video.")
         whisper_note.setWordWrap(True)
+        set_widget_role(whisper_note, "muted")
         whisper_form.addRow(whisper_note)
         transcription_layout.addWidget(whisper_group)
 
@@ -432,6 +465,7 @@ class SettingsWindow(QDialog):
         drive_form.addRow("Destination folder", self.drive_folder_label)
         drive_buttons = QHBoxLayout()
         self.drive_browse_button = QPushButton("Browse Google Drive…")
+        set_button_variant(self.drive_browse_button, "primary")
         self.drive_browse_button.clicked.connect(self.browse_drive_folder)
         drive_buttons.addWidget(self.drive_browse_button)
         self.drive_clear_button = QPushButton("Clear")
@@ -442,13 +476,15 @@ class SettingsWindow(QDialog):
         self.drive_preview_label = QLabel()
         self.drive_preview_label.setTextFormat(Qt.TextFormat.PlainText)
         self.drive_preview_label.setWordWrap(True)
+        set_widget_role(self.drive_preview_label, "mono")
         drive_form.addRow("Subfolder format", self.drive_preview_label)
         self.drive_scope_notice = QLabel()
         self.drive_scope_notice.setWordWrap(True)
-        self.drive_scope_notice.setStyleSheet("color: #9a5b00")
+        set_widget_role(self.drive_scope_notice, "warning")
         drive_form.addRow(self.drive_scope_notice)
         drive_note = QLabel("When an approved video finishes uploading to YouTube and its transcript is ready, the .txt, .srt, and .words.json files are uploaded into a dated subfolder inside the selected Google Drive folder.")
         drive_note.setWordWrap(True)
+        set_widget_role(drive_note, "muted")
         drive_form.addRow(drive_note)
         transcription_layout.addWidget(drive_group)
         transcription_layout.addStretch()
@@ -457,11 +493,14 @@ class SettingsWindow(QDialog):
         self.set_youtube_state({})
         self.validation_error = QLabel()
         self.validation_error.setWordWrap(True)
-        self.validation_error.setStyleSheet("color: #ac2424")
+        set_widget_role(self.validation_error, "error")
         layout.addWidget(self.validation_error)
         self.buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
         )
+        save_button = self.buttons.button(QDialogButtonBox.StandardButton.Save)
+        if save_button is not None:
+            set_button_variant(save_button, "primary")
         self.buttons.accepted.connect(self.save)
         self.buttons.rejected.connect(self.reject)
         layout.addWidget(self.buttons)
@@ -604,11 +643,15 @@ class QueueWindow(QWidget):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Upload Queue - vMix YouTube Uploader")
-        self.resize(1100, 460)
+        self.resize(1280, 540)
         self.records: dict[int, Recording] = {}
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(10)
         self.summary = QLabel("Starting monitoring…")
+        set_widget_role(self.summary, "title")
         header = QHBoxLayout()
+        header.setSpacing(10)
         header.addWidget(self.summary)
         header.addStretch()
         self.settings_button = QPushButton("Settings")
@@ -618,17 +661,21 @@ class QueueWindow(QWidget):
         self.transfer = QLabel()
         self.transfer.setTextFormat(Qt.TextFormat.PlainText)
         self.transfer.setWordWrap(True)
+        set_widget_role(self.transfer, "muted")
         layout.addWidget(self.transfer)
 
-        self.transcription_panel = QWidget()
+        self.transcription_panel = QFrame()
+        set_widget_role(self.transcription_panel, "card")
         t_row = QHBoxLayout(self.transcription_panel)
-        t_row.setContentsMargins(0, 0, 0, 0)
+        t_row.setContentsMargins(12, 10, 12, 10)
+        t_row.setSpacing(12)
         self.transcription_label = QLabel()
         self.transcription_label.setTextFormat(Qt.TextFormat.PlainText)
+        set_widget_role(self.transcription_label, "live")
         self.transcription_bar = QProgressBar()
         self.transcription_bar.setRange(0, 100)
         self.transcription_bar.setValue(0)
-        self.transcription_bar.setTextVisible(True)
+        self.transcription_bar.setTextVisible(False)
         t_row.addWidget(self.transcription_label)
         t_row.addWidget(self.transcription_bar, 1)
         self.transcription_panel.setVisible(False)
@@ -636,26 +683,34 @@ class QueueWindow(QWidget):
 
         self.error = QLabel()
         self.error.setWordWrap(True)
-        self.error.setStyleSheet("color: #ac2424")
+        set_widget_role(self.error, "error")
         layout.addWidget(self.error)
         self.table = QTableWidget(0, 8)
         self.table.setHorizontalHeaderLabels([
-            "Filename", "Directory", "Date detected", "Size", "Status", "Upload %", "Transcript", "YouTube",
+            "FILENAME", "DIRECTORY", "DATE DETECTED", "SIZE", "STATUS", "UPLOAD %", "TRANSCRIPT", "YOUTUBE",
         ])
+        self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
+        self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(34)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(7, QHeaderView.ResizeMode.Interactive)
+        self.table.setColumnWidth(7, 195)
         self.table.setSortingEnabled(True)
         self.table.sortItems(2, Qt.SortOrder.DescendingOrder)
         layout.addWidget(self.table)
         actions = QHBoxLayout()
+        actions.setSpacing(8)
         self.add_video_button = QPushButton("Add Video")
         self.add_video_button.setToolTip("Choose a finished video to add to the queue without a recording trigger.")
         self.add_video_button.clicked.connect(self.add_video)
         actions.addWidget(self.add_video_button)
         self.review_button = QPushButton("Upload")
+        set_button_variant(self.review_button, "primary")
         self.review_button.setToolTip("Open upload confirmation for the selected file.")
         self.review_button.clicked.connect(self.review)
         actions.addWidget(self.review_button)
@@ -665,7 +720,9 @@ class QueueWindow(QWidget):
         actions.addWidget(self.mark_finished_button)
         actions.addStretch()
         layout.addLayout(actions)
-        layout.addWidget(QLabel("Uploads require confirmation • Double-click a YouTube or Drive link to open it • Closing this window keeps monitoring active"))
+        footer = QLabel("Uploads require confirmation • Double-click a YouTube or Drive link to open it • Closing this window keeps monitoring active")
+        set_widget_role(footer, "muted")
+        layout.addWidget(footer)
         self.table.itemDoubleClicked.connect(self.open_youtube)
         self.table.itemSelectionChanged.connect(self.update_actions)
         self.table.currentCellChanged.connect(lambda *_: self.update_actions())
@@ -711,7 +768,7 @@ class QueueWindow(QWidget):
         name = Path(record.path).name if record and record.path else (record.title if record else "recording")
         if status == "transcribing":
             pct = min(100, max(0, int(round(float(payload.get("progress", 0.0)) * 100))))
-            self.transcription_label.setText(f"Transcribing {name}:")
+            self.transcription_label.setText(f"Transcribing {name} — {pct}%")
             self.transcription_bar.setValue(pct)
             self.transcription_panel.setVisible(True)
             for row in range(self.table.rowCount()):
@@ -720,6 +777,7 @@ class QueueWindow(QWidget):
                     t_item = self.table.item(row, 6)
                     if t_item:
                         t_item.setText(f"Transcribing {pct}%")
+                        t_item.setForeground(QColor(PALETTE["live"]))
                     break
         else:
             self.transcription_panel.setVisible(False)
@@ -774,11 +832,17 @@ class QueueWindow(QWidget):
                 item.setToolTip(tooltip)
                 if column == 0:
                     item.setData(Qt.ItemDataRole.UserRole, record.id)
+                elif column == 4:
+                    item.setForeground(status_color(record))
+                elif column == 6:
+                    item.setForeground(transcript_color(record))
+                elif column == 7 and record.youtube_url:
+                    item.setForeground(QColor(PALETTE["accent_hover"]))
                 self.table.setItem(row, column, item)
         if active_transcription is not None:
             pct = min(100, max(0, int(round(active_transcription.transcription_progress * 100))))
             name = Path(active_transcription.path).name if active_transcription.path else active_transcription.title
-            self.transcription_label.setText(f"Transcribing {name}:")
+            self.transcription_label.setText(f"Transcribing {name} — {pct}%")
             self.transcription_bar.setValue(pct)
             self.transcription_panel.setVisible(True)
         else:
@@ -828,13 +892,17 @@ class ReviewWindow(QDialog):
         self.setWindowTitle("Upload recording")
         self.setModal(False)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        self.resize(620, 470)
+        self.resize(640, 520)
         form = QFormLayout(self)
+        form.setContentsMargins(16, 16, 16, 16)
+        form.setSpacing(10)
         filename = QLabel(Path(record.path).name if record.path else record.title)
         filename.setTextFormat(Qt.TextFormat.PlainText)
+        set_widget_role(filename, "section")
         form.addRow("Video", filename)
         path = QLineEdit(record.path)
         path.setReadOnly(True)
+        set_widget_role(path, "mono")
         form.addRow("Full path", path)
         form.addRow("File size", QLabel(size_text(record.size)))
         recorded = datetime.fromtimestamp(record.mtime_ns / 1_000_000_000).astimezone()
@@ -864,6 +932,7 @@ class ReviewWindow(QDialog):
         self.transcription_bar = QProgressBar()
         self.transcription_bar.setRange(0, 100)
         self.transcription_bar.setValue(0)
+        self.transcription_bar.setTextVisible(False)
         self.transcription_bar.setVisible(False)
         t_layout.addWidget(self.transcription_status_label)
         t_layout.addWidget(self.transcription_bar)
@@ -875,15 +944,19 @@ class ReviewWindow(QDialog):
         form.addRow(self.duplicate)
         self.notice = QLabel()
         self.notice.setWordWrap(True)
+        set_widget_role(self.notice, "muted")
         form.addRow(self.notice)
         buttons = QHBoxLayout()
+        buttons.setSpacing(8)
         self.upload = QPushButton("Upload")
+        set_button_variant(self.upload, "primary")
         self.upload.clicked.connect(self.submit_upload)
         buttons.addWidget(self.upload)
         self.later = QPushButton("Later")
         self.later.clicked.connect(lambda: self.submit("later"))
         buttons.addWidget(self.later)
         self.skip = QPushButton("Skip")
+        set_button_variant(self.skip, "danger")
         self.skip.clicked.connect(lambda: self.submit("skip"))
         buttons.addWidget(self.skip)
         self.mark_finished = QPushButton("Mark Finished")

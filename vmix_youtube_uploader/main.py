@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 from .config import Settings
 from .logging_setup import configure_logging
 from .models import Recording, Status
+from .theme import apply_theme
 from .ui import QueueWindow, ReviewWindow, SettingsWindow
 from .worker import Worker
 
@@ -339,6 +340,7 @@ def main() -> int:
     app = QApplication(sys.argv[:1])
     app.setApplicationName("vMix YouTube Uploader")
     app.setOrganizationName("vMix YouTube Uploader")
+    apply_theme(app)
     app.setWindowIcon(tray_icon())
     app.setQuitOnLastWindowClosed(False)
     data_dir = args.data_dir or Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
