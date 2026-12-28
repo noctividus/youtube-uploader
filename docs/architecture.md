@@ -2,77 +2,104 @@
 
 ## Ownership and storage
 
-`models.py`, `database.py`, `files.py`, `monitor.py`, and `vmix.py` contain domain logic without Qt dependencies. A single `Worker` QThread owns the SQLite connection, vMix HTTP polling, filesystem checks, configuration writes, and watchdog lifecycle. UI commands enter a thread-safe queue; immutable recording snapshots return through Qt signals. Watchdog callbacks only mark discovery dirty. vMix requests use bounded connect/read timeouts and run off the GUI thread.
+`models.py`, `database.py`, `files.py`, `monitor.py`, `vmix.py`, `transcription.py`, and `drive.py` contain domain logic without Qt dependencies. A single `Worker` QThread owns the SQLite connection, vMix HTTP polling, filesystem checks, configuration writes, transcription scheduling, and watchdog lifecycle. UI commands enter a thread-safe queue; immutable recording snapshots return through Qt signals. Watchdog callbacks only mark discovery dirty. vMix requests use bounded connect/read timeouts and run off the GUI thread.
 
-The database uses WAL, FULL synchronous writes, transactions, schema constraints, and `PRAGMA user_version` migrations. Version 1 includes fields for the intended upload lifecycle; version 2 adds recording source and vMix lifecycle state; version 3 adds upload-attempt history and duplicate-risk tracking. Unknown newer schema versions fail visibly rather than rewriting data. Application settings use an fsynced temporary JSON file followed by atomic replacement. Neither source videos nor user credentials are stored in the repository.
+The database uses WAL, FULL synchronous writes, transactions, schema constraints, and `PRAGMA user_version` migrations:
+- **Version 1:** Core recording identity, review metadata, approval, and upload lifecycle fields.
+- **Version 2:** Recording `source` (`filesystem`, `vmix`, `manual`) and `vmix_state`.
+- **Version 3:** `upload_attempts` history table, `current_attempt`, and `upload_ambiguous` duplicate-risk tracking.
+- **Version 4:** Transcription and Google Drive columns (`transcription_status`, `transcription_due_at`, `transcription_progress`, `transcription_error`, `transcript_txt`, `transcript_srt`, `transcript_json`, `drive_status`, `drive_folder_url`, `drive_error`).
 
-Exit stops accepting interaction, signals the worker, and keeps the UI event loop responsive while watchdog shuts down and SQLite closes. There is no forced worker termination. OS calls to inaccessible network storage can still delay shutdown; production validation should use the intended recording disks.
+Unknown newer schema versions fail visibly rather than rewriting data. Application settings use an fsynced temporary JSON file followed by atomic replacement. Neither source videos nor user credentials are stored in the repository.
+
+Exit stops accepting interaction, signals the worker, cancels/joins background transcription, YouTube, Drive, and webhook threads cleanly, and keeps the UI event loop responsive while watchdog shuts down and SQLite closes. There is no forced worker termination.
 
 ## Identity and file readiness
 
-The user's newer instruction makes vMix the default trigger, superseding filesystem discovery and stability timers. The filesystem rules below apply only when vMix is explicitly disabled. In vMix mode, the API's primary recording filename supplies the path, a recording-start observation creates a durable provisional queue row, and a confirmed stop schedules upload confirmation. Rows acquire the real file identity once the path can be statted, preserving the provisional row ID where possible and merging with any previously known file identity to avoid duplicate queue entries.
+vMix is the default trigger, superseding filesystem discovery and stability timers. The filesystem rules below apply only when vMix is explicitly disabled. In vMix mode, the API's primary recording filename supplies the path, a recording-start observation creates a durable provisional queue row, and a confirmed stop schedules upload confirmation. Rows acquire the real file identity once the path can be statted, preserving the provisional row ID where possible and merging with any previously known file identity to avoid duplicate queue entries.
 
-vMix mode retains filename changes as primary recording segments and schedules each observed segment on stop. It does not infer filenames from directory contents. Stop confirmation opens a window even if the file is not yet readable; metadata actions wait for nonempty contents, exclusive access, and a consistent sampled fingerprint. A late filesystem update refreshes the open window without losing edited metadata. Startup idle states and connection failures never generate synthetic recording-stop events. Active rows become interrupted after disconnect/restart, and are reattached only when vMix explicitly names the active file again (or explicitly recovered by the user via Mark Finished, which runs the normal access and fingerprint checks before marking the row ready for review). Previously confirmed stops can finish their access checks after restart without reopening windows automatically.
+**Unchanged file preservation:** When vMix re-observes an existing file identity whose `size` and `mtime_ns` are unchanged, `database.py` and `vmix.py` preserve its existing `status`, `hidden`, `deferred`, `upload_ambiguous`, and YouTube/transcription metadata rather than resetting it to Waiting. Only a genuine content-version change resets state and clears prior approval.
+
+vMix mode retains filename changes as primary recording segments and schedules each observed segment on stop. It does not infer filenames from directory contents. Stop confirmation opens a window even if the file is not yet readable; metadata actions wait for nonempty contents, exclusive access, and a consistent sampled fingerprint. A late filesystem update refreshes the open window without losing edited metadata. Startup idle states and connection failures never generate synthetic recording-stop events. Active rows become `interrupted` after disconnect/restart, and are reattached only when vMix explicitly names the active file again—or explicitly recovered by the user via **Mark Finished**, which runs the normal existence, exclusive-access, and fingerprint checks before marking the row `Ready for Review`. Previously confirmed stops can finish their access checks after restart without reopening windows automatically.
 
 The Windows key combines volume/device ID, file ID, and file birth timestamp. Size and nanosecond modification timestamp identify the observed content version. A normalized absolute path is a fallback only when the filesystem provides no file ID; rename recognition is then limited. Two independently copied files are separate recordings even if their contents match. No full-video hash is computed.
 
-Readiness requires a continuously observed, nonempty, unchanged size/timestamp for the configured stability interval, then a `CreateFileW` read handle with sharing disabled. A busy file restarts the interval. A bounded SHA-256 sample of the beginning, middle, and end (at most 192 KiB) is saved at completion; the file is statted again after sampling. This fingerprint is additional evidence, not a full-content checksum. Filesystems or writers that preserve all metadata and modify only unsampled regions cannot be distinguished reliably by this scheme.
-
-Reviews include the identity, size, timestamp, and sampled fingerprint that the user saw. Before saving Later/Skip or approving an upload, the worker checks them against the live file and current database record. A stale review cannot be applied silently to a changed recording. The uploader repeats this preflight, then holds a Windows read handle that denies writes and deletion throughout transfer; readiness alone never authorizes uploading.
-
-Scans are non-recursive. Known queue entries continue to be checked after removal of their watch folder, but new files there are not discovered. Directory errors are isolated. Missing files lose readiness and stay visible as unavailable; restoration starts a new stability interval. Duplicate filesystem events do not create duplicate database rows. Stable file identities let renames preserve suppression.
+Readiness requires a continuously observed, nonempty, unchanged size/timestamp for the configured stability interval (filesystem mode) or confirmed vMix stop, then a `CreateFileW` read handle with sharing disabled. A busy file restarts the interval. A bounded SHA-256 sample of the beginning, middle, and end (at most 192 KiB) is saved at completion; the file is statted again after sampling.
 
 ## Queue transitions and recovery
 
-Readiness and automatic review eligibility are separate. The first successful scan of each watched directory/extension combination establishes its baseline: existing files become ready without a popup. New arrivals and subsequent content changes in already watched scopes become eligible for automatic review after completion. Adding a folder or enabling an extension establishes a new quiet baseline for it; unrelated settings changes preserve existing baselines. Unwatched queue entries remain tracked but cannot trigger automatic review. Restart clears session eligibility. Opening the queue requests a scan without resetting the baseline. Only the Review button opens manual review; row double-click has no review action.
+Readiness and automatic review eligibility are separate. The first successful scan of each watched directory/extension combination establishes its baseline: existing files become ready without a popup. New arrivals and subsequent content changes in already watched scopes become eligible for automatic review after completion.
 
 | Trigger | Result |
 | --- | --- |
 | New file, including existing file found at startup | Waiting for File Completion; no approval |
-| Stable, accessible file passes verification | Ready for Review |
+| Stable, accessible file passes verification | Ready for Review (and schedules transcription if enabled) |
 | Later | Ready for Review with persisted deferral and edited metadata |
 | Skip | Skipped; no further automatic review for unchanged content |
 | Remove from queue | Skipped and hidden; retain suppression record and source file |
-| Observed content changes | Waiting; clear old approval, suppression, completion, and upload fields |
-| Ready file disappears or becomes busy | Waiting; revoke readiness |
-| Restart | Ready/Detecting return to Waiting for fresh observation; deferral persists |
-| Interrupted Approved/Uploading state | Failed, with approval cleared and a review-required error |
+| Re-observed unchanged vMix file | Preserves existing status, hidden, deferred, and upload_ambiguous flags |
+| Observed content changes | Waiting; clears old approval, suppression, completion, upload, transcription, and Drive fields |
+| Ready file disappears or becomes busy | Waiting; revokes readiness |
+| Interrupted vMix recording + Mark Finished | Runs file-access & fingerprint checks; transitions to Ready for Review if valid |
+| Restart | Ready/Detecting return to Waiting; in-flight `transcribing` resets to `pending`; `drive_status='uploading'` resets to `pending` |
+| Interrupted Approved/Uploading state | Failed, with approval cleared and duplicate-risk acknowledgment required |
 | Unchanged Uploaded/Skipped state | Remains Uploaded/Skipped |
 
-The queue tracks the latest observed version of each file identity. Every approved upload also creates a separate attempt with frozen source identity, path, fingerprint, metadata, channel ID and playlist ID. Progress/outcomes update that attempt; file replacement never deletes earlier results. Only the current attempt may update its queue row. Startup converts pending/in-flight operations to Failed without restarting them; an in-flight attempt additionally requires explicit duplicate-risk acknowledgment. Routine monitoring pause/resume does not recover or disrupt live uploads.
+The queue tracks the latest observed version of each file identity. Every approved upload creates a separate row in `upload_attempts` with frozen source identity, path, fingerprint, metadata, channel ID, and playlist ID. Progress and outcomes update that attempt; file replacement never deletes earlier results. Only the current attempt may update its queue row.
 
-The worker resets readiness observation after a long scheduling gap (over `max(10, vmix_poll_seconds * 2)` seconds) and on resume from Pause. OS suspend behavior and focus handling still require interactive validation. The controller checks Windows desktop availability before presenting pending reviews, keeps one review window open at a time, and never calls activation methods for automatic reviews. A user-requested review may activate normally. Closing a review without a button dismisses it for the current session; use Later to persist deferral across restarts.
+The worker resets readiness observation after a long scheduling gap (over `max(10, vmix_poll_seconds * 2)` seconds) and on resume from Pause. The controller checks Windows desktop availability before presenting pending reviews, keeps one review window open at a time, and never calls activation methods for automatic reviews.
 
-## Future integrations
+## Local GPU transcription pipeline
 
-The vMix integration uses read-only HTTP XML polling (default two seconds); vMix control functions and automatic path mapping are not implemented. Primary recordings without an absolute filename remain explicit unresolved queue entries. Secondary recorder/MultiCorder support remains future work.
+`transcription.py` implements an offline-testable `TranscriptionEngine` and a dedicated serial `TranscriptionService` background thread owned by `Worker`:
 
-## Webhook delivery
+- **Scheduling:** When a recording reaches `Ready for Review` with `transcription_enabled=True`, the worker persists `transcription_status='pending'` and `transcription_due_at = now + transcription_delay_minutes` (default 5 minutes). On each worker tick, `due_transcriptions()` dispatches due jobs one at a time.
+- **CUDA DLL registration:** Before importing `faster_whisper` / `ctranslate2` on Windows, `setup_cuda_dlls()` locates bundled or venv-installed `nvidia/*/bin` directories (cuBLAS, cuDNN, NVRTC), registers them with `os.add_dll_directory()`, and prepends them to `PATH`.
+- **FFmpeg PCM decode:** `probe_media()` and `decode_audio_ffmpeg()` locate bundled `ffmpeg.exe` / `ffprobe.exe` (under `_internal/ffmpeg/` when frozen, or `C:\ffmpeg\bin` / `PATH` in dev) and decode audio to a 16 kHz mono `float32` NumPy array (`-vn -ac 1 -ar 16000 -f f32le pipe:1`), bypassing `av` container-decode incompatibilities.
+- **Model & streaming progress:** Loads `WhisperModel(model_name, device="cuda", compute_type="float16")` with automatic fallback to `device="cpu", compute_type="int8"`. Runs `vad_filter=True` (`min_silence_duration_ms=500`), `word_timestamps=True`, `beam_size=5`, `condition_on_previous_text=False`. Iterates the lazy segment generator and emits throttled progress events (`0.05 + 0.95 * min(1.0, segment.end / info.duration)`) to drive live Qt progress bars.
+- **Sidecars & invalidation:** Writes `<stem>.txt`, `<stem>.srt`, and `<stem>.words.json` atomically alongside the source video without modifying the source file. Every event carries the recording's `(identity, size, mtime_ns)` version; stale results for a modified file are discarded. Shutdown cancels active transcription cleanly between segments.
 
-The monitoring worker snapshots selected endpoints into a separate durable SQLite outbox when an event occurs. A dedicated HTTP thread delivers JSON without blocking monitoring or uploads. Endpoint configuration is retained per event, headers use current-user Windows DPAPI encryption, and retries preserve the event ID. The outbox is independent of queue database migrations. Events and the recording database changes are not one atomic transaction; a process crash between them can omit an event. Once queued, delivery is at least once with a three-attempt limit, not exactly once. Receivers must deduplicate IDs. Shutdown stops after the current bounded request and leaves pending events for restart.
+## Google Drive transcript upload
 
-HTTP redirects, response-body consumption, ambient netrc authentication and environment proxies are disabled. Errors report only delivery ID, HTTP code and attempt count. Event emission is explicit at lifecycle transitions; delivery failures never generate new Error events. Header editing follows Settings Save/Cancel semantics. See README for payloads, event meanings and retention rules.
+`drive.py` handles Google Drive folder browsing and dated transcript uploads using the same Desktop OAuth credential stored in Windows Credential Manager (requiring the `drive` scope alongside `youtube.force-ssl`):
+
+- **Ordering guarantee:** YouTube upload success (video ID and URL) is always persisted to SQLite *before* any Google Drive upload begins. A Drive failure never rolls back or obscures a successful YouTube upload.
+- **Dual-trigger dispatch:** A Drive upload becomes eligible once a recording has `status == Uploaded`, `transcription_status == 'completed'`, a configured `drive_folder_id`, and `drive_status in {'none', 'pending'}`. This works whether YouTube upload finishes before transcription or transcription finishes first.
+- **Idempotency:** `find_or_create_folder()` locates or creates `<YYYYMMDD> Transcripts` inside the user's selected root folder (using the recording's local completion/detection date). `upload_transcript_files()` updates existing files with matching names in that subfolder or creates new ones, preventing duplicate sidecars on retry.
 
 ## YouTube connection and transfer
 
-`youtube_service.py` runs OAuth and uploads on a dedicated serial Python thread, separate from vMix polling. It returns events through the worker's command queue; only the Qt worker writes SQLite. Account changes are blocked during a transfer. The UI never handles credentials. Desktop OAuth uses a random loopback port, state verification and PKCE with a three-minute sign-in timeout. The explicit Windows keyring backend stores the imported client and refresh credentials, without a plaintext fallback. Google API errors are sanitized before reaching UI/logs.
+`youtube_service.py` runs OAuth, YouTube uploads, and Google Drive calls on a dedicated serial Python thread, separate from vMix polling and GPU transcription. It returns events through the worker's command queue; only the Qt worker writes SQLite. Account changes are blocked during a transfer. Desktop OAuth uses a random loopback port, state verification, and PKCE with a three-minute sign-in timeout. The explicit Windows keyring backend stores the imported client and refresh credentials, without a plaintext fallback. Google API errors are sanitized before reaching UI/logs.
 
-`youtube.py` checks the currently authorized channel against the approved channel ID before insertion. Uploads use 8 MiB resumable chunks, bounded retries within one known session, and progress/speed/ETA events. Google transport failures are retried against the same session, including a status query after a lost response. The app does not persist resumable URLs or automatically initiate a second insert. A restart or ambiguous failure requires the user to check YouTube Studio before explicitly retrying.
+`youtube.py` checks the currently authorized channel against the approved channel ID before insertion. Uploads use 8 MiB resumable chunks, bounded retries within one known session, and progress/speed/ETA events. The custom authorized transport excludes only `308` from `httplib2` redirect codes and uses a 120-second socket timeout. Retry delays honor `Retry-After` (both integer seconds and HTTP-date values) capped at **10 minutes** (`MAX_RETRY_AFTER_SECONDS = 600.0`) and remain interruptible on shutdown.
 
-The custom authorized transport excludes only 308 from httplib2 redirect codes and uses a 120-second socket timeout. Exception recovery explicitly sends an empty status PUT, then uses Google's response parser to recover completion or update the session offset. This also runs after non-retryable errors and exhausted retries; an expired/unqueryable session never causes a replacement insert. The five-retry budget resets on confirmed progress. Retry delays honor Retry-After. Safe upload diagnostics replace googleapiclient.http logs that can expose raw response bodies. The dependency lock and real-client offline tests cover the private response-parser integration; packaging includes dependency metadata for version diagnostics.
+The video ID and URL are persisted as soon as creation succeeds, before optional playlist placement or Google Drive transcript upload. Playlist or Drive failure is surfaced as a warning without losing the YouTube result.
 
-The video ID and URL are persisted as soon as creation succeeds, before optional playlist placement. Playlist failure is a warning on the successful upload. Exit cancels OAuth or stops transfer between bounded network operations, joins the network thread, drains final result events, then closes SQLite. Upload history is retained in `upload_attempts`; the queue shows the current version's result. A separate history browser is not implemented.
+## UI visual theme (Copper Cue)
 
-Implementation references: [Qt QLockFile](https://doc.qt.io/qtforpython-6/PySide6/QtCore/QLockFile.html) for per-data-directory process locking, and the [watchdog quickstart](https://python-watchdog.readthedocs.io/en/stable/quickstart.html) for observer startup/shutdown.
+`theme.py` implements the **Copper Cue** dark studio-hardware PySide6 theme applied globally in `main.py` via `apply_theme(app)`:
 
-## Local Windows releases
+- **Style & Palette:** `CopperCueStyle(QProxyStyle)` wraps Qt's `Fusion` style to paint antialiased vector checkmarks and combo-box chevrons without external image assets, paired with an obsidian/graphite `QPalette` (`#0E1013` canvas, `#16191E` base, `#20242B` surface, `#2B303A` raised) and burnished copper-amber accents (`#E07A38` primary, `#F3985B` hover, `#C4632A` pressed).
+- **QSS & Semantic Roles:** Dynamic Qt properties (`variant="primary" | "danger"`, `role="title" | "section" | "muted" | "mono" | "error" | "warning" | "success" | "live"`) style buttons, underline `QTabBar` tabs, recessed inputs, slim 8px scrollbars, and 6px gradient cue progress bars. `status_color()` and `transcript_color()` apply semantic foreground colors to Queue table cells.
+- **Windows Dark Title Bar:** An app-level event filter calls `apply_dark_titlebar()` (`dwmapi.DwmSetWindowAttribute` with `DWMWA_USE_IMMERSIVE_DARK_MODE = 20`, fallback `19`) on top-level window `Show` events, safely guarded as a no-op on non-Windows or headless/offscreen runs.
 
-`scripts/build.ps1` drives `scripts/build_release.py`: dependency/version checks, offline tests, icon exports, a PyInstaller folder bundle, a frozen self-check, then Inno Setup and a portable ZIP. Build dependencies are pinned in `requirements-build.lock`. The spec explicitly includes the YouTube discovery document, Windows credential backend and icon. It collects package resources, never user runtime state. License texts and dependency metadata accompany each bundle.
+## Webhook delivery
 
-The installer uses a stable AppId and a per-user application directory. Startup and desktop shortcuts are optional. Frozen production processes expose `vMixYouTubeUploader.Running` as a Windows mutex so Setup/Uninstall require closing the app rather than terminating uploads. The existing per-data-directory lock remains the application's instance guard. Runtime settings and credentials are kept outside the install directory and retained on uninstall.
-
-Versioned artifacts and checksums live in ignored `releases/<version>/`. GitHub Releases hosts locally built files; no CI workflow is configured. The explicit publish task checks a clean, unchanged commit, builds locally, verifies checksums, pushes the current branch, uploads a draft and verifies asset names/sizes before publishing a version tag at that commit. Existing tags/releases are not overwritten; failures may leave a draft for manual recovery. `--self-test <isolated-directory>` on the frozen executable verifies imports, discovery data, tray/worker lifetime, databases and Windows secret storage without contacting Google or a webhook receiver.
+The monitoring worker snapshots selected endpoints into a separate durable SQLite outbox when an event occurs. A dedicated HTTP thread delivers JSON without blocking monitoring, transcription, or uploads. Headers use current-user Windows DPAPI encryption, retries preserve the event ID (at-least-once delivery, 3-attempt limit), and HTTP redirects, ambient netrc, and environment proxies are disabled.
 
 ## Manual queue entries
 
-The queue file picker submits `add_video` to the existing worker. `ManualQueue` validates extension, nonempty size, access and a stable snapshot during fingerprinting before marking the record as manual and ready. No approval or recording event is synthesized. Manual records reuse file identity and preserve upload history; active or interrupted vMix recordings cannot be bypassed. A worker check revalidates manual entries independently of detection mode and pause state, including after restart. Filesystem monitoring excludes manual entries from automatic review and readiness handling. Percentage displays use acknowledged bytes and reserve 100% for confirmed completion.
+The queue file picker submits `add_video` to the worker. `ManualQueue` validates extension, nonempty size, access, and a stable snapshot during fingerprinting before marking the record as manual and ready. Active or interrupted vMix recordings cannot be bypassed.
+
+## Local Windows releases
+
+`scripts/build.ps1` drives `scripts/build_release.py`: dependency/version checks against `requirements-build.lock`, `pip check`, offline `pytest`, icon exports, a PyInstaller folder bundle (`packaging/uploader.spec`), a frozen `--self-test`, then Inno Setup and a portable ZIP.
+
+`packaging/uploader.spec` explicitly collects:
+- Application icon (`app.ico`) and Windows keyring backend.
+- Google API discovery documents (`youtube.v3.json` and `drive.v3.json`).
+- `faster_whisper` Silero VAD `.onnx` assets, `onnxruntime`, `ctranslate2`, and package metadata.
+- Pip-installed NVIDIA CUDA runtime DLLs preserving `nvidia/<pkg>/bin/` layout.
+- `ffmpeg.exe`, `ffprobe.exe`, and their shared DLLs under `ffmpeg/`.
+
+Versioned artifacts, `SHA256SUMS.txt`, and `RELEASE-NOTES.md` live in ignored `releases/<version>/`. Frozen production processes expose `vMixYouTubeUploader.Running` as a Windows mutex so Setup/Uninstall require closing the app cleanly rather than terminating active uploads or transcriptions.
