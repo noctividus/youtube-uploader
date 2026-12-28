@@ -214,3 +214,148 @@ def test_worker_vmix_mode_ignores_folders_and_emits_one_stop(app, tmp_path, monk
     finally:
         worker.stop()
         assert worker.wait(5000)
+
+
+def _seed_ready_vmix(database, path, content=b"initial video"):
+    path.write_bytes(content)
+    monitor = VmixMonitor(database, Settings())
+    monitor.update(VmixState(True, False, str(path)))
+    record_id = database.all()[0].id
+    monitor.update(VmixState(False, False))
+    monitor.check_completed()
+    return database.get(record_id)
+
+
+def _version(record):
+    return (record.identity, record.size, record.mtime_ns, record.fingerprint)
+
+
+@pytest.mark.parametrize("case", ["uploaded", "skipped", "hidden", "deferred", "ambiguous"])
+def test_reobserving_unchanged_file_preserves_queue_state(database, tmp_path, case):
+    path = tmp_path / f"{case}.mp4"
+    record = _seed_ready_vmix(database, path)
+    if case == "uploaded":
+        job = database.approve_upload(record.id, _version(record), "Title", "Desc", "private", "UC1")
+        database.upload_event("started", {"attempt_id": job.attempt_id})
+        database.upload_event("done", {"attempt_id": job.attempt_id, "video_id": "vid123", "url": "https://youtu.be/vid123"})
+    elif case == "skipped":
+        database.review_action(record.id, _version(record), "skip", "Skipped Title", "Desc", "private")
+    elif case == "hidden":
+        database.remove(record.id)
+    elif case == "deferred":
+        database.review_action(record.id, _version(record), "later", "Deferred Title", "Keep", "unlisted")
+    elif case == "ambiguous":
+        job = database.approve_upload(record.id, _version(record), "Title", "Desc", "private", "UC1")
+        database.upload_event("started", {"attempt_id": job.attempt_id})
+        database.upload_event("failed", {"attempt_id": job.attempt_id, "error": "Lost response", "ambiguous": True})
+
+    before = database.get(record.id)
+    monitor = VmixMonitor(database, Settings())
+    assert monitor.update(VmixState(True, False, str(path))) == []
+    assert monitor.update(VmixState(False, False)) == []
+    monitor.check_completed()
+
+    after = database.get(record.id)
+    assert len(database.all(include_hidden=True)) == 1
+    assert after.status == before.status
+    assert after.hidden == before.hidden
+    assert after.deferred == before.deferred
+    assert after.upload_ambiguous == before.upload_ambiguous
+    assert after.youtube_id == before.youtube_id
+    assert after.youtube_url == before.youtube_url
+    assert after.error == before.error
+    assert after.title == before.title
+    assert after.vmix_state != "recording"
+
+
+@pytest.mark.parametrize("case", ["uploaded", "skipped", "hidden", "deferred", "ambiguous"])
+def test_overwritten_file_during_vmix_recording_resets_state(database, tmp_path, case):
+    path = tmp_path / f"overwrite_{case}.mp4"
+    record = _seed_ready_vmix(database, path, b"original content")
+    if case == "uploaded":
+        job = database.approve_upload(record.id, _version(record), "Title", "Desc", "private", "UC1")
+        database.upload_event("started", {"attempt_id": job.attempt_id})
+        database.upload_event("done", {"attempt_id": job.attempt_id, "video_id": "vid123", "url": "https://youtu.be/vid123"})
+    elif case == "skipped":
+        database.review_action(record.id, _version(record), "skip", "Skipped Title", "Desc", "private")
+    elif case == "hidden":
+        database.remove(record.id)
+    elif case == "deferred":
+        database.review_action(record.id, _version(record), "later", "Deferred Title", "Keep", "unlisted")
+    elif case == "ambiguous":
+        job = database.approve_upload(record.id, _version(record), "Title", "Desc", "private", "UC1")
+        database.upload_event("started", {"attempt_id": job.attempt_id})
+        database.upload_event("failed", {"attempt_id": job.attempt_id, "error": "Lost response", "ambiguous": True})
+
+    monitor = VmixMonitor(database, Settings())
+    # Poll 1: vMix starts recording with unchanged file; Poll 2: file content actually changes.
+    monitor.update(VmixState(True, False, str(path)))
+    path.write_bytes(b"brand new overwritten recording content")
+    monitor.update(VmixState(True, False, str(path)))
+    assert database.get(record.id).status == Status.WAITING
+    assert database.get(record.id).vmix_state == "recording"
+    assert monitor.update(VmixState(False, False)) == [record.id]
+    monitor.check_completed()
+
+    after = database.get(record.id)
+    assert after.status == Status.READY
+    assert after.vmix_state == "stopped"
+    assert not after.hidden
+    assert not after.deferred
+    assert not after.upload_ambiguous
+    assert not after.approved
+    assert after.youtube_id is None
+    assert after.youtube_url is None
+
+
+def test_confirm_interrupted_recovers_readable_file(database, tmp_path):
+    path = tmp_path / "interrupted_ok.mp4"
+    path.write_bytes(b"video bytes")
+    monitor = VmixMonitor(database, Settings())
+    monitor.update(VmixState(True, False, str(path)))
+    record_id = database.all()[0].id
+    monitor.disconnect()
+    assert database.get(record_id).vmix_state == "interrupted"
+
+    bound_id = monitor.confirm_interrupted(record_id)
+    assert bound_id == record_id
+    recovered = database.get(bound_id)
+    assert recovered.vmix_state == "stopped"
+    assert recovered.status == Status.READY
+    assert recovered.available
+    assert recovered.fingerprint
+    assert not recovered.approved
+    assert recovered.error is None
+
+
+def test_confirm_interrupted_rejects_missing_empty_locked_and_non_interrupted(database, tmp_path, monkeypatch):
+    path = tmp_path / "interrupted_bad.mp4"
+    path.write_bytes(b"video bytes")
+    monitor = VmixMonitor(database, Settings())
+    monitor.update(VmixState(True, False, str(path)))
+    record_id = database.all()[0].id
+    # Active recording cannot be marked finished.
+    with pytest.raises(ValueError, match="interrupted"):
+        monitor.confirm_interrupted(record_id)
+
+    monitor.disconnect()
+    # Locked file is rejected and stays interrupted.
+    monkeypatch.setattr("vmix_youtube_uploader.vmix.exclusive_access", lambda _: False)
+    with pytest.raises(ValueError, match="still in use"):
+        monitor.confirm_interrupted(record_id)
+    assert database.get(record_id).vmix_state == "interrupted"
+    assert database.get(record_id).status != Status.READY
+
+    # Empty file is rejected.
+    monkeypatch.setattr("vmix_youtube_uploader.vmix.exclusive_access", lambda _: True)
+    path.write_bytes(b"")
+    with pytest.raises(ValueError, match="empty"):
+        monitor.confirm_interrupted(record_id)
+    assert database.get(record_id).vmix_state == "interrupted"
+
+    # Missing file is rejected and marked unavailable.
+    path.unlink()
+    with pytest.raises(ValueError, match="missing"):
+        monitor.confirm_interrupted(record_id)
+    assert database.get(record_id).vmix_state == "interrupted"
+    assert not database.get(record_id).available

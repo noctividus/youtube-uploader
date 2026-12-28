@@ -256,6 +256,10 @@ class Worker(QThread):
                                 raise ValueError("File changed or is in use. Wait for completion, then review again.")
                             database.review_action(record_id, version, action, title, description, privacy)
                             self.reviewed.emit(record_id)
+                        elif command == "confirm_interrupted":
+                            bound_id = vmix.confirm_interrupted(payload)
+                            self.records_changed.emit(database.all())
+                            self.manual_added.emit(bound_id)
                         elif command == "remove":
                             database.remove(payload)
                         elif command == "scan":

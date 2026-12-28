@@ -91,6 +91,7 @@ class VmixMonitor:
             if path:
                 old_id = self.current_id
                 self.current_id = self.database.observe_vmix(old_id, path, self.settings.description)
+                self.database.set_vmix_state(self.current_id, "recording")
                 self.active = list(dict.fromkeys(self.current_id if i == old_id else i for i in self.active))
                 self.current_path = path
                 self.message = "Recording"
@@ -103,6 +104,9 @@ class VmixMonitor:
                 self.current_id = self.database.observe_vmix(old_id, state.filename, self.settings.description)
                 self.active = list(dict.fromkeys(self.current_id if i == old_id else i for i in self.active))
             for record_id in self.active:
+                record = self.database.get(record_id)
+                if record.status not in {Status.DETECTING, Status.WAITING} or record.hidden:
+                    continue
                 self.database.set_vmix_state(record_id, "stopped")
                 self.finalizing.add(record_id)
                 stopped.append(record_id)
@@ -145,3 +149,40 @@ class VmixMonitor:
                 self.finalizing.remove(record_id)
             except OSError:
                 continue
+
+    def confirm_interrupted(self, record_id: int) -> int:
+        """Explicitly verify an interrupted vMix recording and mark it ready for review."""
+        record = self.database.get(record_id)
+        if record.source != "vmix" or record.vmix_state != "interrupted":
+            raise ValueError("Only interrupted vMix recordings can be marked finished.")
+        if not record.path:
+            raise ValueError("vMix did not supply a recording filename for this entry.")
+        if self.previous and self.previous.recording and self.current_path and Path(record.path) == Path(self.current_path):
+            raise ValueError("vMix is currently recording this file.")
+        path = Path(record.path)
+        try:
+            snapshot = Snapshot.read(path)
+        except OSError:
+            self.database.available(record_id, False)
+            raise ValueError("The recording file is missing or cannot be read yet.") from None
+        if snapshot.size <= 0:
+            raise ValueError("The recording file is empty.")
+        if not exclusive_access(path):
+            raise ValueError("The recording file is still in use. Wait for vMix to finish writing it, then try again.")
+        try:
+            fingerprint = sampled_fingerprint(path, snapshot.size)
+            after = Snapshot.read(path)
+        except OSError:
+            self.database.available(record_id, False)
+            raise ValueError("The recording file could not be read.") from None
+        if after.version != snapshot.version:
+            raise ValueError("The recording file changed while checking it. Try again after writing finishes.")
+        bound_id = self.database.observe_vmix(record_id, record.path, self.settings.description)
+        self.database.set_vmix_state(bound_id, "stopped")
+        bound = self.database.get(bound_id)
+        if (bound.identity, bound.size, bound.mtime_ns) != snapshot.version:
+            raise ValueError("The recording file changed while checking it. Try again after writing finishes.")
+        self.database.ready(bound_id, fingerprint)
+        self.finalizing.discard(record_id)
+        self.finalizing.discard(bound_id)
+        return bound_id

@@ -546,3 +546,34 @@ def test_final_status_progress_renews_retry_allowance(database, tmp_path):
     http, stopping = scripted_upload(api, replies)
     assert upload_video(api, job, stopping, lambda *_: None)["video_id"] == "completed"
     assert http.request.call_args.kwargs["headers"]["Content-Range"] == f"bytes 8-{job.size-1}/{job.size}"
+
+
+def test_retry_after_capped_for_large_integer_and_http_date(database, tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from email.utils import format_datetime
+    from vmix_youtube_uploader.youtube import MAX_RETRY_AFTER_SECONDS
+
+    job = approve(database, ready(database, tmp_path))
+    api, _ = fake_api()
+    _, stopping = scripted_upload(api, [
+        response(200, location="https://upload.example/session"),
+        response(429, **{"retry-after": "86400"}),
+        response(201, b'{"id":"completed-int"}'),
+    ])
+    upload_video(api, job, stopping, lambda *_: None)
+    stopping.wait.assert_called_once_with(MAX_RETRY_AFTER_SECONDS)
+
+    future_date = format_datetime(datetime.now(timezone.utc) + timedelta(hours=3), usegmt=True)
+    path2 = tmp_path / "second.mp4"
+    path2.write_bytes(b"second video")
+    rec2 = database.observe(Snapshot.read(path2), "")
+    database.ready(rec2.id, sampled_fingerprint(path2, rec2.size))
+    job2 = approve(database, database.get(rec2.id))
+    api2, _ = fake_api()
+    _, stopping2 = scripted_upload(api2, [
+        response(200, location="https://upload.example/session2"),
+        response(429, **{"retry-after": future_date}),
+        response(201, b'{"id":"completed-date"}'),
+    ])
+    upload_video(api2, job2, stopping2, lambda *_: None)
+    stopping2.wait.assert_called_once_with(MAX_RETRY_AFTER_SECONDS)

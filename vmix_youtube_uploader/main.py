@@ -67,6 +67,7 @@ class Controller(QObject):
         self.queue_window.settings_button.setEnabled(False)
         self.queue_window.scan_requested.connect(lambda: self.worker.submit("scan"))
         self.queue_window.add_video_requested.connect(lambda path: self.worker.submit("add_video", path))
+        self.queue_window.mark_finished_requested.connect(lambda record_id: self.worker.submit("confirm_interrupted", record_id))
         self.worker.manual_added.connect(self.queue_window.select_record)
         self.tray = QSystemTrayIcon(tray_icon(), self)
         self.menu = QMenu()
@@ -269,6 +270,7 @@ class Controller(QObject):
         self.review_window.set_youtube_state(self.youtube_state)
         self.review_window.upload_requested.connect(lambda payload: self.worker.submit("upload", payload))
         self.review_window.action_requested.connect(lambda payload: self.worker.submit("review", payload))
+        self.review_window.mark_finished_requested.connect(lambda record_id: self.worker.submit("confirm_interrupted", record_id))
         self.review_window.show()
         if not automatic:
             self.review_window.activateWindow()

@@ -197,6 +197,10 @@ class Database:
         return cursor.lastrowid
 
     def set_vmix_state(self, record_id: int, state: str, error: str | None = None) -> None:
+        record = self.get(record_id)
+        # Never overwrite preserved/terminal or hidden states when an unchanged file is re-observed.
+        if record.status not in {Status.DETECTING, Status.WAITING} or record.hidden:
+            return
         with self.connection:
             self.connection.execute("""
                 UPDATE recordings SET source='vmix', vmix_state=?, error=?, updated_at=?,
@@ -226,16 +230,33 @@ class Database:
             record_id = existing["id"]
             self.observe(snapshot, description)
             self.set_vmix_state(record_id, record.vmix_state)
-        else:
+        elif record.identity.startswith("vmix:"):
             with self.connection:
                 self.connection.execute("""
                     UPDATE recordings SET identity=?, path=?, size=?, mtime_ns=?, available=1,
-                        title=CASE WHEN identity LIKE 'vmix:%' THEN ? ELSE title END,
-                        description=CASE WHEN identity LIKE 'vmix:%' THEN ? ELSE description END,
-                        status=?, approved=0, fingerprint=NULL, completed_at=NULL, current_attempt='', upload_ambiguous=0,
+                        title=?, description=?,
+                        status=?, approved=0, fingerprint=NULL, completed_at=NULL,
+                        current_attempt='', upload_ambiguous=0,
                         hidden=0, deferred=0, updated_at=? WHERE id=?
                 """, (snapshot.identity, path, snapshot.size, snapshot.mtime_ns,
                       Path(path).stem.replace('_', ' '), description, Status.WAITING, now(), record_id))
+        elif (record.size, record.mtime_ns) != (snapshot.size, snapshot.mtime_ns):
+            # Changed content invalidates earlier approval, suppression, and upload state.
+            with self.connection:
+                self.connection.execute("""
+                    UPDATE recordings SET path=?, size=?, mtime_ns=?, available=1,
+                        status=?, completed_at=NULL, fingerprint=NULL, approved=0,
+                        deferred=0, hidden=0, bytes_uploaded=0,
+                        youtube_id=NULL, youtube_url=NULL, error=NULL,
+                        retry_count=0, current_attempt='', upload_ambiguous=0,
+                        updated_at=? WHERE id=?
+                """, (path, snapshot.size, snapshot.mtime_ns, Status.WAITING, now(), record_id))
+        elif record.path != path or not record.available:
+            with self.connection:
+                self.connection.execute(
+                    "UPDATE recordings SET path=?, available=1, updated_at=? WHERE id=?",
+                    (path, now(), record_id),
+                )
         return record_id
 
     def review_action(

@@ -33,6 +33,7 @@ SCOPES = ["https://www.googleapis.com/auth/youtube.force-ssl"]
 LOGGER = logging.getLogger(__name__)
 CHUNK_SIZE = 8 * 1024 * 1024
 MAX_RETRIES = 5
+MAX_RETRY_AFTER_SECONDS = 600.0
 
 
 def upload_http() -> httplib2.Http:
@@ -63,10 +64,13 @@ class UploadTransport:
         LOGGER.info("Upload HTTP response attempt=%s phase=%s status=%d", self.attempt_id, phase, response.status)
         value = response.get("retry-after", "")
         try:
-            self.retry_after = max(0.0, float(int(value)))
+            self.retry_after = min(MAX_RETRY_AFTER_SECONDS, max(0.0, float(int(value))))
         except (ValueError, TypeError, OverflowError):
             try:
-                self.retry_after = max(0.0, (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds())
+                self.retry_after = min(
+                    MAX_RETRY_AFTER_SECONDS,
+                    max(0.0, (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()),
+                )
             except (ValueError, TypeError, OverflowError):
                 pass
         return response, content
@@ -326,7 +330,7 @@ def upload_video(api, job: UploadJob, stopping: threading.Event, emit) -> dict:
                 can_retry = transient and bool(request.resumable_uri) and retries < MAX_RETRIES
                 if can_retry:
                     retries += 1
-                    delay = max(min(2 ** retries, 30), transport.retry_after)
+                    delay = max(min(2 ** retries, 30), min(MAX_RETRY_AFTER_SECONDS, transport.retry_after))
                     LOGGER.info("Upload retry attempt=%s count=%d delay_seconds=%.1f", job.attempt_id, retries, delay)
                     emit("retry", {"attempt_id": job.attempt_id, "count": retries})
                     stopping.wait(delay)
@@ -374,4 +378,4 @@ def upload_video(api, job: UploadJob, stopping: threading.Event, emit) -> dict:
                     outcome["warning"] = "Video uploaded; playlist placement was skipped during shutdown."
                 return outcome
             if transport.retry_after and not stopping.is_set():
-                stopping.wait(transport.retry_after)
+                stopping.wait(min(MAX_RETRY_AFTER_SECONDS, transport.retry_after))
