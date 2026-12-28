@@ -29,7 +29,15 @@ from googleapiclient.http import MediaIoBaseUpload
 from .files import revalidate, sampled_fingerprint
 from .models import Snapshot
 
-SCOPES = ["https://www.googleapis.com/auth/youtube.force-ssl"]
+DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
+SCOPES = ["https://www.googleapis.com/auth/youtube.force-ssl", DRIVE_SCOPE]
+
+
+def has_drive_scope(account: dict | None) -> bool:
+    if not isinstance(account, dict):
+        return False
+    scopes = (account.get("credentials") or {}).get("scopes") or []
+    return DRIVE_SCOPE in scopes
 LOGGER = logging.getLogger(__name__)
 CHUNK_SIZE = 8 * 1024 * 1024
 MAX_RETRIES = 5

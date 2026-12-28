@@ -9,7 +9,7 @@ from vmix_youtube_uploader.models import Snapshot
 def test_database_initializes_schema_and_reopens_without_reset(tmp_path):
     path = tmp_path / "queue.sqlite3"
     database = Database(path)
-    assert database.connection.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert database.connection.execute("PRAGMA user_version").fetchone()[0] == 4
     database.close()
     reopened = Database(path)
     assert reopened.connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
@@ -34,17 +34,24 @@ def test_version_one_database_migrates_without_losing_recordings(tmp_path):
     record = database.observe(Snapshot.read(video), "Original description")
     database.close()
     with sqlite3.connect(path) as connection:
-        connection.execute("ALTER TABLE recordings DROP COLUMN source")
-        connection.execute("ALTER TABLE recordings DROP COLUMN vmix_state")
-        connection.execute("ALTER TABLE recordings DROP COLUMN current_attempt")
-        connection.execute("ALTER TABLE recordings DROP COLUMN upload_ambiguous")
+        for col in (
+            "source", "vmix_state", "current_attempt", "upload_ambiguous",
+            "transcription_status", "transcription_due_at", "transcription_progress",
+            "transcription_error", "transcript_txt", "transcript_srt", "transcript_json",
+            "drive_status", "drive_folder_url", "drive_error",
+        ):
+            connection.execute(f"ALTER TABLE recordings DROP COLUMN {col}")
         connection.execute("DROP TABLE upload_attempts")
         connection.execute("PRAGMA user_version=1")
     migrated = Database(path)
     try:
-        assert migrated.get(record.id).description == "Original description"
-        assert migrated.get(record.id).source == "filesystem"
-        assert migrated.get(record.id).vmix_state == ""
+        rec = migrated.get(record.id)
+        assert rec.description == "Original description"
+        assert rec.source == "filesystem"
+        assert rec.vmix_state == ""
+        assert rec.transcription_status == "none"
+        assert rec.drive_status == "none"
+        assert migrated.connection.execute("PRAGMA user_version").fetchone()[0] == 4
         assert migrated.connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     finally:
         migrated.close()
