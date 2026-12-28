@@ -29,4 +29,5 @@ vmix_youtube_uploader = ["assets/*.svg", "assets/*.png", "assets/*.ico"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra"
+cache_dir = "build/pytest-cache"
+addopts = "-ra --basetemp=build/pytest-tmp"

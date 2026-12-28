@@ -74,7 +74,7 @@ def test_queue_shortcuts_sorting_and_selected_review(app, database, tmp_path):
     window.settings_requested.connect(lambda: settings.append(True))
     try:
         window.update_records(records)
-        assert {button.text() for button in window.findChildren(QPushButton)} == {"Settings", "Upload", "Add Video"}
+        assert {button.text() for button in window.findChildren(QPushButton)} == {"Settings", "Upload", "Add Video", "Mark Finished"}
         window.show()
         assert scans == [True]
         window.settings_button.click()
@@ -308,6 +308,91 @@ def test_worker_manual_add_without_triggers(app, tmp_path, monkeypatch, vmix_ena
         wait_for(app, lambda: len(added) == 2)
         assert added[0] == added[1] and len(updates[-1]) == 1
         assert not automatic and not any(errors)
+    finally:
+        worker.stop()
+        assert worker.wait(5000)
+
+
+def test_mark_finished_button_enables_only_for_interrupted_vmix_and_recovers_in_worker(app, tmp_path, monkeypatch):
+    from vmix_youtube_uploader.config import Settings, save_settings
+    from vmix_youtube_uploader.database import Database
+    from vmix_youtube_uploader.vmix import VmixClient, VmixMonitor, VmixState
+
+    path = tmp_path / "interrupted.mp4"
+    path.write_bytes(b"finished recording")
+    data = tmp_path / "data"
+    save_settings(data / "settings.json", Settings(vmix_enabled=True, vmix_poll_seconds=1))
+
+    # Seed an interrupted vMix recording in the database before starting Worker.
+    db = Database(data / "queue.sqlite3")
+    seed_monitor = VmixMonitor(db, Settings())
+    seed_monitor.update(VmixState(True, False, str(path)))
+    record_id = db.all()[0].id
+    seed_monitor.disconnect()
+    interrupted_record = db.get(record_id)
+    db.close()
+
+    # QueueWindow enables Mark Finished only for interrupted vMix rows.
+    queue = QueueWindow()
+    requested = []
+    queue.mark_finished_requested.connect(requested.append)
+    try:
+        queue.update_records([interrupted_record])
+        assert not queue.mark_finished_button.isEnabled()
+        queue.table.selectRow(0)
+        assert queue.mark_finished_button.isEnabled()
+        queue.mark_finished_button.click()
+        assert requested == [record_id]
+    finally:
+        queue.close()
+
+    # ReviewWindow exposes Mark Finished for interrupted rows and hides it once Ready.
+    review = ReviewWindow(interrupted_record)
+    review_requested = []
+    review.mark_finished_requested.connect(review_requested.append)
+    try:
+        assert not review.mark_finished.isHidden()
+        assert review.mark_finished.isEnabled()
+        review.mark_finished.click()
+        assert review_requested == [record_id]
+    finally:
+        review.close()
+
+    # Worker confirm_interrupted rejects locked files and recovers readable ones.
+    monkeypatch.setattr(VmixClient, "fetch", lambda self, url: VmixState(False, False))
+    locked = [True]
+    monkeypatch.setattr("vmix_youtube_uploader.vmix.exclusive_access", lambda _: not locked[0])
+    worker = Worker(data)
+    updates, errors = [], []
+    worker.records_changed.connect(updates.append)
+    worker.error.connect(errors.append)
+
+    def wait_for(predicate):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            app.processEvents()
+            if predicate():
+                return
+            time.sleep(0.02)
+        assert predicate()
+
+    worker.start()
+    try:
+        wait_for(lambda: bool(updates) and len(updates[-1]) == 1)
+        assert updates[-1][0].vmix_state == "interrupted"
+        worker.submit("confirm_interrupted", record_id)
+        wait_for(lambda: bool(errors))
+        assert "still in use" in errors[-1]
+        assert updates[-1][0].vmix_state == "interrupted"
+        assert updates[-1][0].status != Status.READY
+
+        locked[0] = False
+        worker.submit("confirm_interrupted", record_id)
+        wait_for(lambda: updates[-1][0].status == Status.READY)
+        recovered = updates[-1][0]
+        assert recovered.vmix_state == "stopped"
+        assert recovered.fingerprint
+        assert not recovered.approved
     finally:
         worker.stop()
         assert worker.wait(5000)

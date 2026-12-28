@@ -335,6 +335,7 @@ class QueueWindow(QWidget):
     settings_requested = Signal()
     scan_requested = Signal()
     add_video_requested = Signal(str)
+    mark_finished_requested = Signal(int)
 
     def __init__(self):
         super().__init__()
@@ -377,6 +378,10 @@ class QueueWindow(QWidget):
         self.review_button.setToolTip("Open upload confirmation for the selected file.")
         self.review_button.clicked.connect(self.review)
         actions.addWidget(self.review_button)
+        self.mark_finished_button = QPushButton("Mark Finished")
+        self.mark_finished_button.setToolTip("Confirm an interrupted vMix recording has stopped and check the file for review.")
+        self.mark_finished_button.clicked.connect(self.mark_finished)
+        actions.addWidget(self.mark_finished_button)
         actions.addStretch()
         layout.addLayout(actions)
         layout.addWidget(QLabel("Uploads require confirmation • Double-click a YouTube link to open it • Closing this window keeps monitoring active"))
@@ -414,6 +419,9 @@ class QueueWindow(QWidget):
     def update_actions(self) -> None:
         record = self.selected()
         self.review_button.setEnabled(record is not None)
+        self.mark_finished_button.setEnabled(
+            record is not None and record.source == "vmix" and record.vmix_state == "interrupted"
+        )
 
     def update_records(self, records: list[Recording]) -> None:
         selected = self.selected()
@@ -467,6 +475,11 @@ class QueueWindow(QWidget):
         if record:
             self.review_requested.emit(record.id)
 
+    def mark_finished(self) -> None:
+        record = self.selected()
+        if record and record.source == "vmix" and record.vmix_state == "interrupted":
+            self.mark_finished_requested.emit(record.id)
+
     def open_youtube(self, item):
         if item.column() == 6:
             record = self.selected()
@@ -476,6 +489,7 @@ class QueueWindow(QWidget):
 class ReviewWindow(QDialog):
     action_requested = Signal(object)
     upload_requested = Signal(object)
+    mark_finished_requested = Signal(int)
 
     def __init__(self, record: Recording):
         super().__init__()
@@ -529,6 +543,10 @@ class ReviewWindow(QDialog):
         self.skip = QPushButton("Skip")
         self.skip.clicked.connect(lambda: self.submit("skip"))
         buttons.addWidget(self.skip)
+        self.mark_finished = QPushButton("Mark Finished")
+        self.mark_finished.setToolTip("Confirm this interrupted vMix recording has stopped and check the file for review.")
+        self.mark_finished.clicked.connect(self.submit_mark_finished)
+        buttons.addWidget(self.mark_finished)
         form.addRow(buttons)
         self.update_record(record)
 
@@ -547,12 +565,15 @@ class ReviewWindow(QDialog):
         self.duplicate.setVisible(bool(record.upload_ambiguous))
         self.update_upload_enabled()
         ready = record.available and record.status == Status.READY
+        interrupted = record.source == "vmix" and record.vmix_state == "interrupted"
         self.later.setEnabled(ready)
         self.skip.setEnabled(ready)
+        self.mark_finished.setVisible(interrupted)
+        self.mark_finished.setEnabled(interrupted)
         if record.vmix_state == "recording":
             message = "vMix is recording. Waiting for its recording-stopped event."
         elif record.vmix_state == "interrupted":
-            message = "vMix recording completion was not confirmed. Reconnect vMix before continuing."
+            message = "vMix recording completion was not confirmed. Reconnect vMix, or choose Mark Finished if recording has stopped."
         elif record.source == "vmix" and record.vmix_state == "stopped" and not ready:
             message = record.error or "vMix stopped recording. Waiting for the recording file to become accessible."
         elif not record.available:
@@ -604,9 +625,15 @@ class ReviewWindow(QDialog):
                                     action, self.title.text(), self.description.toPlainText(),
                                     self.privacy.currentText().lower()))
 
+    def submit_mark_finished(self) -> None:
+        self.mark_finished.setEnabled(False)
+        self.mark_finished_requested.emit(self.record.id)
+
     def failed(self, message: str) -> None:
         self.submitting = False
         self.update_upload_enabled()
         self.notice.setText(message)
-        self.later.setEnabled(True)
-        self.skip.setEnabled(True)
+        ready = self.record.available and self.record.status == Status.READY
+        self.later.setEnabled(ready)
+        self.skip.setEnabled(ready)
+        self.mark_finished.setEnabled(self.record.source == "vmix" and self.record.vmix_state == "interrupted")
