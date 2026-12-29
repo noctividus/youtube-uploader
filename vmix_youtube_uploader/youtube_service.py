@@ -6,7 +6,7 @@ from pathlib import Path
 
 from google.oauth2.credentials import Credentials
 
-from .drive import drive_api, list_folders, safe_drive_error, upload_transcript_files
+from .drive import drive_api, list_folders, safe_drive_error
 from .youtube import (CredentialStore, UploadFailure, authorize, channel_info,
                       has_drive_scope, list_playlists, read_client_config, safe_error,
                       upload_video, youtube_api)
@@ -63,7 +63,6 @@ class YouTubeService(threading.Thread):
             api = None
             status_msg = {
                 "upload": "Uploading…",
-                "upload_drive": "Uploading transcripts to Google Drive…",
                 "list_drive_folders": "Loading Google Drive folders…",
             }.get(command, "Connecting…")
             self.publish(busy=True, message=status_msg)
@@ -140,21 +139,8 @@ class YouTubeService(threading.Thread):
                     folders = list_folders(api, parent_id=parent_id or "root", query=search_query or "")
                     self.emit("drive_folders", {"parent_id": parent_id or "root", "query": search_query or "", "folders": folders, "error": ""})
                     self.publish(message="Connected")
-                elif command == "upload_drive":
-                    if not self.account or not has_drive_scope(self.account):
-                        raise UploadFailure("Reconnect your Google account in Settings → YouTube to grant Google Drive access.")
-                    api = drive_api(Credentials.from_authorized_user_info(self.account["credentials"]))
-                    result = upload_transcript_files(
-                        api,
-                        payload.root_folder_id,
-                        payload.subfolder_name,
-                        [Path(p) for p in payload.files],
-                        stopping=self.stopping,
-                    )
-                    self.emit("drive_done", {"recording_id": payload.recording_id, **result})
-                    self.publish(message="Transcripts uploaded to Google Drive. Connected.")
             except Exception as exc:
-                if command in {"list_drive_folders", "upload_drive"}:
+                if command == "list_drive_folders":
                     message = safe_drive_error(exc) if not isinstance(exc, UploadFailure) else str(exc)
                 else:
                     message = safe_error(exc)
@@ -171,8 +157,6 @@ class YouTubeService(threading.Thread):
                 elif command == "list_drive_folders":
                     parent_id = payload[0] if isinstance(payload, tuple) else (payload or "root")
                     self.emit("drive_folders", {"parent_id": parent_id, "query": "", "folders": [], "error": message})
-                elif command == "upload_drive":
-                    self.emit("drive_failed", {"recording_id": payload.recording_id, "error": message})
                 else:
                     self.emit("operation_error", {"operation": "youtube_" + command, "message": message})
                 self.publish(message=message)

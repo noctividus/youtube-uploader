@@ -408,6 +408,9 @@ def active_jobs(worker, records) -> list[str]:
     jobs: list[str] = []
     if getattr(worker, "youtube_busy", False):
         jobs.append("a YouTube or Google Drive operation")
+    if getattr(worker, "drive_busy", False) is True and not any(
+            getattr(record, "drive_status", "") == "uploading" for record in records or []):
+        jobs.append("a Google Drive upload")
     if getattr(worker, "transcription_busy", False):
         jobs.append("a transcription")
     for record in records or []:

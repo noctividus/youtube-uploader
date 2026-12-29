@@ -505,7 +505,7 @@ class SettingsWindow(QDialog):
         self.drive_scope_notice.setWordWrap(True)
         set_widget_role(self.drive_scope_notice, "warning")
         drive_form.addRow(self.drive_scope_notice)
-        drive_note = QLabel("When an approved video finishes uploading to YouTube and its transcript is ready, the .txt, .srt, and .words.json files are uploaded into a dated subfolder inside the selected Google Drive folder.")
+        drive_note = QLabel("As soon as you approve an upload and its transcript is ready, the .txt, .srt, and .words.json files are uploaded into a dated subfolder inside the selected Google Drive folder, at the same time as the YouTube upload.")
         drive_note.setWordWrap(True)
         set_widget_role(drive_note, "muted")
         drive_form.addRow(drive_note)

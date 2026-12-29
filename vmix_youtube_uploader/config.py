@@ -14,8 +14,10 @@ DEFAULT_TRANSCRIPTION_MODEL = "large-v3-turbo"
 WEBHOOK_EVENTS = {
     "recording_started": "Recording Started",
     "recording_finished": "Recording Finished",
+    "transcription_completed": "Transcription Completed",
     "upload_started": "Upload Started",
     "upload_finished": "Upload Finished",
+    "transcripts_uploaded": "Transcripts Uploaded",
     "error": "Error",
 }
 

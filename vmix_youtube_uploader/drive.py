@@ -6,9 +6,11 @@ from dataclasses import dataclass
 from datetime import datetime
 import json
 import logging
+import queue
 import threading
 from pathlib import Path
 
+from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload
@@ -31,6 +33,18 @@ class DriveUploadJob:
     root_folder_id: str
     subfolder_name: str
     files: tuple[str, ...]
+    version: tuple[str, int, int] | None = None
+
+
+class DriveUploadCancelled(RuntimeError):
+    pass
+
+
+def file_key(path: Path) -> str:
+    name = path.name.lower()
+    if name.endswith(".words.json") or name.endswith(".json"):
+        return "words"
+    return path.suffix.lower().lstrip(".")
 
 
 def drive_api(credentials):
@@ -154,32 +168,40 @@ def upload_transcript_files(
         raise FileNotFoundError("No transcript files found on disk to upload to Google Drive.")
     folder = find_or_create_folder(api, root_folder_id, subfolder_name)
     uploaded: list[str] = []
+    details: dict[str, dict[str, str]] = {}
     for path in existing_paths:
         if stopping is not None and stopping.is_set():
-            raise RuntimeError("Google Drive upload cancelled during shutdown.")
+            raise DriveUploadCancelled("Google Drive upload cancelled during shutdown.")
         mime = MIME_TYPES.get(path.suffix.lower(), "application/octet-stream")
         media = MediaFileUpload(str(path), mimetype=mime, resumable=False)
         existing_id = _find_existing_file(api, folder["id"], path.name)
         if existing_id:
-            api.files().update(
+            item = api.files().update(
                 fileId=existing_id,
                 media_body=media,
-                fields="id",
+                fields="id, name, webViewLink",
                 supportsAllDrives=True,
             ).execute(num_retries=1)
         else:
-            api.files().create(
+            item = api.files().create(
                 body={"name": path.name, "parents": [folder["id"]]},
                 media_body=media,
-                fields="id",
+                fields="id, name, webViewLink",
                 supportsAllDrives=True,
             ).execute(num_retries=1)
+        file_id = item.get("id") or existing_id
+        details[file_key(path)] = {
+            "id": file_id,
+            "name": item.get("name") or path.name,
+            "url": item.get("webViewLink") or f"https://drive.google.com/file/d/{file_id}/view",
+        }
         uploaded.append(path.name)
     return {
         "folder_id": folder["id"],
         "folder_name": folder["name"],
         "folder_url": folder["url"],
         "uploaded": uploaded,
+        "files": details,
     }
 
 
@@ -201,3 +223,50 @@ def safe_drive_error(exc: Exception) -> str:
             return "Google Drive API access was refused. Enable Google Drive API in your Google Cloud project and reconnect."
         return f"Google Drive request failed (HTTP {exc.resp.status})."
     return f"Google Drive operation failed ({type(exc).__name__}). Check connectivity and folder settings."
+
+
+class DriveService(threading.Thread):
+    """Serial Drive worker that runs independently of the YouTube upload thread."""
+
+    def __init__(self, account_provider, emit):
+        super().__init__(name="drive")
+        self.account_provider, self.emit = account_provider, emit
+        self.commands: queue.Queue[DriveUploadJob] = queue.Queue()
+        self.stopping = threading.Event()
+
+    def submit(self, job: DriveUploadJob) -> None:
+        self.commands.put(job)
+
+    def run(self) -> None:
+        from .youtube import has_drive_scope
+        while not self.stopping.is_set():
+            try:
+                job = self.commands.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            base = {"recording_id": job.recording_id, "version": job.version}
+            api = None
+            try:
+                account = self.account_provider()
+                if not account or not has_drive_scope(account):
+                    self.emit("drive_failed", {**base, "error": "Reconnect your Google account in Settings → YouTube to grant Google Drive access."})
+                    continue
+                paths = [Path(p) for p in job.files]
+                if not paths or not all(p.is_file() for p in paths):
+                    raise FileNotFoundError("Transcript files were not found.")
+                api = drive_api(Credentials.from_authorized_user_info(account["credentials"]))
+                result = upload_transcript_files(api, job.root_folder_id, job.subfolder_name, paths,
+                                                 stopping=self.stopping)
+                self.emit("drive_done", {**base, **result})
+            except Exception as exc:
+                if self.stopping.is_set():
+                    # Idempotent upload resumes after restart.
+                    self.emit("drive_cancelled", base)
+                else:
+                    self.emit("drive_failed", {**base, "error": safe_drive_error(exc)})
+            finally:
+                if api:
+                    try:
+                        api.close()
+                    except Exception:
+                        pass

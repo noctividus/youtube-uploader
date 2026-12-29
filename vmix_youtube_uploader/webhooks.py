@@ -16,6 +16,65 @@ from .secrets import protect, unprotect
 
 log = logging.getLogger(__name__)
 
+PAYLOAD_VERSION = 2
+
+
+def recording_payload(record) -> dict:
+    """Build the public data.recording object. Never includes credentials or session data."""
+    recorded_at = recording_date = None
+    if record.mtime_ns:
+        seconds = record.mtime_ns / 1_000_000_000
+        recorded_at = datetime.fromtimestamp(seconds, timezone.utc).isoformat()
+        # Same local date used by drive.date_subfolder_name().
+        recording_date = datetime.fromtimestamp(seconds).astimezone().strftime("%Y-%m-%d")
+    return {
+        "id": record.id,
+        "filename": Path(record.path).name,
+        "size": record.size,
+        "title": record.title,
+        "source": record.source,
+        "recorded_at": recorded_at,
+        "recording_date": recording_date,
+        "status": str(record.status),
+        "youtube_id": record.youtube_id or None,
+        "youtube_url": record.youtube_url or None,
+    }
+
+
+def transcription_payload(record) -> dict:
+    from .transcription import transcription_summary
+    if record.transcription_meta:
+        try:
+            return json.loads(record.transcription_meta)
+        except ValueError:
+            pass
+    # Transcripts made before schema v5 keep their metadata only in the sidecar.
+    try:
+        data = json.loads(Path(record.transcript_json or "").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"status": "completed", "language": None, "model": None, "duration_seconds": None,
+                "word_count": None, "has_speech": None}
+    return transcription_summary(data if isinstance(data, dict) else {})
+
+
+def drive_payload(record) -> dict | None:
+    if record.drive_status != "uploaded" or not record.drive_folder_id or not record.drive_files:
+        return None
+    try:
+        stored = json.loads(record.drive_files)
+    except ValueError:
+        return None
+    files = {}
+    for key in ("txt", "srt", "words"):
+        item = stored.get(key)
+        files[key] = {"id": item.get("id"), "name": item.get("name"), "url": item.get("url")} if item else None
+    return {
+        "folder_id": record.drive_folder_id,
+        "folder_name": record.drive_folder_name,
+        "folder_url": record.drive_folder_url,
+        "files": files,
+    }
+
 
 class Webhooks(threading.Thread):
     def __init__(self, path: Path, report):
@@ -33,7 +92,7 @@ class Webhooks(threading.Thread):
 
     def enqueue(self, endpoints: list[WebhookEndpoint], event: str, data: dict) -> str:
         event_id = str(uuid.uuid4())
-        payload = json.dumps({"id": event_id, "event": event, "version": 1,
+        payload = json.dumps({"id": event_id, "event": event, "version": PAYLOAD_VERSION,
                               "occurred_at": datetime.now(timezone.utc).isoformat(), "data": data})
         with closing(sqlite3.connect(self.path)) as db, db:
             for endpoint in endpoints:

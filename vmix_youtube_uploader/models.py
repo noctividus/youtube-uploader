@@ -83,3 +83,7 @@ class Recording:
     drive_status: str = "none"
     drive_folder_url: str | None = None
     drive_error: str | None = None
+    drive_folder_id: str | None = None
+    drive_folder_name: str | None = None
+    drive_files: str | None = None
+    transcription_meta: str | None = None
