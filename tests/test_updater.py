@@ -11,7 +11,7 @@ from vmix_youtube_uploader import updater
 from vmix_youtube_uploader.models import Recording, Status
 from vmix_youtube_uploader.updater import (
     ReleaseAsset, ReleaseInfo, UpdateError, UpdateState, active_jobs, check_latest_release,
-    compare_versions, is_installed_copy, is_newer, parse_release, parse_sha256sums, verify_download,
+    compare_versions, is_newer, parse_release, parse_sha256sums, verify_download,
     write_install_helper,
 )
 
@@ -67,8 +67,6 @@ def release_payload(tag="v0.4.0", **overrides):
         "assets": [
             {"name": f"vMixYouTubeUploader-{version}-windows-x64-setup.exe",
              "browser_download_url": f"https://github.com/x/setup-{version}.exe", "size": 1234},
-            {"name": f"vMixYouTubeUploader-{version}-windows-x64-portable.zip",
-             "browser_download_url": f"https://github.com/x/portable-{version}.zip", "size": 2345},
             {"name": "SHA256SUMS.txt", "browser_download_url": "https://github.com/x/SHA256SUMS.txt", "size": 200},
         ],
     }
@@ -104,7 +102,6 @@ def test_latest_release_parsing_detects_update():
     assert result.status == "update_available"
     assert result.release.version == "0.4.0"
     assert result.release.setup.name == "vMixYouTubeUploader-0.4.0-windows-x64-setup.exe"
-    assert result.release.portable.size == 2345
     assert result.release.checksums.name == "SHA256SUMS.txt"
     assert result.etag == '"abc"'
     headers = session.calls[0][1]
@@ -151,13 +148,13 @@ def test_etag_not_modified_and_rate_limit():
 def test_checksum_file_parsing():
     text = (
         "AAAA" + "a" * 60 + "  vMixYouTubeUploader-0.4.0-windows-x64-setup.exe\n"
-        + "b" * 64 + " *vMixYouTubeUploader-0.4.0-windows-x64-portable.zip\r\n"
+        + "b" * 64 + " *other-file.exe\r\n"
         + "not a checksum line\n"
         + "c" * 64 + "  dist/SHA-extra.txt\n"
     )
     sums = parse_sha256sums(text)
     assert sums["vMixYouTubeUploader-0.4.0-windows-x64-setup.exe"] == "aaaa" + "a" * 60
-    assert sums["vMixYouTubeUploader-0.4.0-windows-x64-portable.zip"] == "b" * 64
+    assert sums["other-file.exe"] == "b" * 64
     assert sums["SHA-extra.txt"] == "c" * 64
     assert len(sums) == 3
 
@@ -212,23 +209,49 @@ def test_download_cancel_keeps_partial_for_resume(tmp_path):
     assert (tmp_path / "setup.exe.part").exists()
 
 
-def test_portable_detection(tmp_path):
-    installed = tmp_path / "Programs" / "vMix YouTube Uploader"
-    installed.mkdir(parents=True)
-    (installed / "unins000.exe").write_bytes(b"")
-    portable = tmp_path / "Portable"
-    portable.mkdir()
-    assert is_installed_copy(str(installed / "vMixYouTubeUploader.exe"), frozen=True,
-                             install_location=str(installed) + "\\", lookup=False)
-    assert not is_installed_copy(str(portable / "vMixYouTubeUploader.exe"), frozen=True,
-                                 install_location=str(installed), lookup=False)
-    # Source runs are never treated as an installed copy.
-    assert not is_installed_copy(str(installed / "vMixYouTubeUploader.exe"), frozen=False,
-                                 install_location=str(installed), lookup=False)
-    # Registry points here but no uninstaller: portable copy extracted over the path.
-    (installed / "unins000.exe").unlink()
-    assert not is_installed_copy(str(installed / "vMixYouTubeUploader.exe"), frozen=True,
-                                 install_location=str(installed), lookup=False)
+def test_setup_only_checksum_lookup():
+    release = parse_release(release_payload())
+    session = FakeSession([FakeResponse(200, text="a" * 64 + "  " + release.setup.name + "\r\n")])
+    assert updater.fetch_expected_checksum(release, session=session, asset_name=release.setup.name) == "a" * 64
+    assert session.calls[0][0] == release.checksums.url
+
+
+def test_download_verify_and_install_setup_only_release(app, tmp_path, monkeypatch):
+    import time
+    from dataclasses import replace
+
+    data = b"verified installer"
+    release = parse_release(release_payload())
+    release = replace(release, setup=replace(release.setup, size=len(data)))
+    sums = hashlib.sha256(data).hexdigest() + "  " + release.setup.name + "\n"
+
+    class Session:
+        def get(self, url, **kwargs):
+            if url == release.checksums.url:
+                return FakeResponse(200, text=sums)
+            assert url == release.setup.url
+            return FakeResponse(200, content=data)
+
+    session = Session()
+    fetch, download = updater.fetch_expected_checksum, updater.download_asset
+    monkeypatch.setattr(updater, "fetch_expected_checksum",
+                        lambda rel, asset_name="": fetch(rel, session=session, asset_name=asset_name))
+    monkeypatch.setattr(updater, "download_asset",
+                        lambda asset, dest, **kw: download(asset, dest, session=session, **kw))
+    launched = []
+    monkeypatch.setattr(updater, "launch_install_helper", lambda helper: launched.append(helper))
+    manager = updater.UpdateManager(tmp_path, auto_enabled=lambda: True, jobs=lambda: [],
+                                    can_install=True, current_version="0.3.0")
+    manager.show_dialog(release)
+    manager.dialog.primary_button.click()
+    deadline = time.monotonic() + 5
+    while manager.downloading and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.01)
+    app.processEvents()
+    assert manager.installing and launched
+    assert (tmp_path / "updates" / "0.4.0" / release.setup.name).read_bytes() == data
+    manager.stop()
 
 
 def _record(**overrides):
@@ -293,7 +316,7 @@ def test_update_dialog_renders_offscreen(app, tmp_path):
     from vmix_youtube_uploader.updater import BusyJobsDialog, UpdateDialog
 
     apply_theme(app)
-    dialog = UpdateDialog(_release(), "0.3.0", installed=True)
+    dialog = UpdateDialog(_release(), "0.3.0", can_install=True)
     dialog.show()
     app.processEvents()
     assert dialog.primary_button.text() == "Update now"
@@ -310,11 +333,6 @@ def test_update_dialog_renders_offscreen(app, tmp_path):
     assert dialog.grab().save(str(shot))
     dialog.close()
 
-    portable = UpdateDialog(_release(), "0.3.0", installed=False)
-    assert portable.primary_button.text() == "Open release page"
-    assert portable.secondary_button.text() == "Download portable ZIP"
-    portable.close()
-
     busy = BusyJobsDialog(["upload of talk.mp4"])
     assert busy.wait.text() == "Install when finished"
     busy.close()
@@ -323,7 +341,7 @@ def test_update_dialog_renders_offscreen(app, tmp_path):
 def test_manager_skip_and_manual_prompt(app, tmp_path, monkeypatch):
     from vmix_youtube_uploader.updater import UpdateDialog, UpdateManager
 
-    manager = UpdateManager(tmp_path, auto_enabled=lambda: True, jobs=lambda: [], installed=True,
+    manager = UpdateManager(tmp_path, auto_enabled=lambda: True, jobs=lambda: [], can_install=True,
                             current_version="0.3.0")
     shown = []
     monkeypatch.setattr(manager, "show_dialog", lambda release: shown.append(release.version))
@@ -332,7 +350,7 @@ def test_manager_skip_and_manual_prompt(app, tmp_path, monkeypatch):
     assert shown == ["0.4.0"]
     assert UpdateState.load(tmp_path / "updates.json").last_checked
 
-    dialog = UpdateDialog(_release(), "0.3.0", installed=True)
+    dialog = UpdateDialog(_release(), "0.3.0", can_install=True)
     manager.dialog = dialog
     dialog.choice = UpdateDialog.SKIP
     manager._dialog_finished(dialog)
@@ -344,7 +362,7 @@ def test_manager_defers_install_until_jobs_finish(app, tmp_path, monkeypatch):
     from vmix_youtube_uploader import updater as module
 
     jobs = ["upload of talk.mp4"]
-    manager = module.UpdateManager(tmp_path, auto_enabled=lambda: True, jobs=lambda: list(jobs), installed=True,
+    manager = module.UpdateManager(tmp_path, auto_enabled=lambda: True, jobs=lambda: list(jobs), can_install=True,
                                    current_version="0.3.0")
     installer = tmp_path / "setup.exe"
     installer.write_bytes(b"x")
@@ -372,3 +390,46 @@ def test_settings_auto_check_updates_roundtrip(tmp_path):
     assert load_settings(tmp_path / "old.json").auto_check_updates is True
     with pytest.raises(ValueError):
         Settings(auto_check_updates="yes").validate()
+
+
+@pytest.mark.parametrize("frozen", [True, False])
+def test_install_enabled_only_in_packaged_app(app, tmp_path, monkeypatch, frozen):
+    monkeypatch.setattr(updater.sys, "frozen", frozen, raising=False)
+    manager = updater.UpdateManager(tmp_path, auto_enabled=lambda: True, jobs=lambda: [],
+                                    current_version="0.3.0")
+    launched = []
+    monkeypatch.setattr(updater, "launch_install_helper", lambda helper: launched.append(helper))
+    downloads = []
+    if not frozen:
+        monkeypatch.setattr(updater, "fetch_expected_checksum", lambda *a, **k: downloads.append(True))
+    manager.show_dialog(_release())
+    dialog = manager.dialog
+    assert manager.can_install is frozen
+    assert dialog.primary_button.text() == "Update now"
+    assert dialog.primary_button.isEnabled() is frozen
+    assert "installer" in dialog.summary.text()
+    if not frozen:
+        assert dialog.notice.text() == updater.SOURCE_RUN_MESSAGE
+        manager._start_download(_release(), updater.UpdateDialog.UPDATE)
+        installer = tmp_path / "setup.exe"
+        installer.write_bytes(b"x")
+        manager._install(_release(), installer)
+        assert not manager.downloading and not downloads and not launched
+    dialog.close()
+    manager.stop()
+
+
+@pytest.mark.parametrize("missing", ["setup", "checksums"])
+def test_missing_release_asset_shows_error(app, tmp_path, missing):
+    from dataclasses import replace
+
+    manager = updater.UpdateManager(tmp_path, auto_enabled=lambda: True, jobs=lambda: [],
+                                    can_install=True, current_version="0.3.0")
+    release = replace(_release(), **{missing: None})
+    manager.show_dialog(release)
+    dialog = manager.dialog
+    dialog.primary_button.click()
+    assert not manager.downloading
+    assert "Nothing was installed." in dialog.progress_label.text()
+    dialog.close()
+    manager.stop()

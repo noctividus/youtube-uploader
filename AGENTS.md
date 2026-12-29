@@ -2,7 +2,7 @@
 
 ## Scope and source of truth
 
-Build and maintain a reliable Windows system-tray application for reviewing completed vMix recordings, transcribing them locally on the host GPU, uploading approved videos to YouTube, uploading transcripts to Google Drive, and delivering authenticated webhooks. See `README.md` for user/developer setup and `docs/architecture.md` for current state, schema, transcription, Drive, and recovery rules. (`docs/project-brief.md` and `docs/implementation-plan.md` remain as historical v0.1 MVP references.)
+Build and maintain a reliable Windows system-tray application for reviewing completed vMix recordings, transcribing them locally on the host GPU, uploading approved videos to YouTube, uploading transcripts to Google Drive, and delivering authenticated webhooks. See `README.md`, the single guide for end users, for user setup and usage and `docs/architecture.md` for current state, schema, transcription, Drive, and recovery rules. (`docs/project-brief.md` and `docs/implementation-plan.md` remain as historical v0.1 MVP references.)
 
 The user has authorized the local review workflow, vMix integration, YouTube connection/uploads, bundled local GPU transcription (`faster-whisper`), Google Drive dated transcript uploads, authenticated webhook delivery, Copper Cue PySide6 dark UI styling, local Windows packaging, and an in-app GitHub Releases updater that installs only after the user clicks Update now. vMix mode supersedes folder watching and stability timers by default. The local release task uses PyInstaller and Inno Setup; GitHub hosts locally built release assets uploaded manually or by the explicit publish task and must not run builds.
 
@@ -46,4 +46,4 @@ Use `scripts/build.ps1` or the VS Code **Uploader: Build Windows release** task 
 
 ## Updates
 
-The in-app updater (`updater.py`) must never download or install without an explicit **Update now** click, must verify the installer against the release `SHA256SUMS.txt`, and must not shut the app down while an upload, transcription, or Drive upload is active. It must not modify queue or approval state. Portable copies must not run the installer. See `docs/architecture.md`.
+The in-app updater (`updater.py`) must never download or install without an explicit **Update now** click, must verify the installer against the release `SHA256SUMS.txt`, and must not shut the app down while an upload, transcription, or Drive upload is active. It must not modify queue or approval state. In-app installation is disabled when running from source. See `docs/architecture.md`.

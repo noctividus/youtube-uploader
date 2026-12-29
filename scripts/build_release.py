@@ -112,9 +112,7 @@ def main():
     release = ROOT / "releases" / version
     release.mkdir(parents=True, exist_ok=True)
     run(iscc, f"/DAppVersion={version}", f"/DSourceDir={bundle}", f"/DReleaseDir={release}", "packaging/installer.iss")
-    archive = release / f"vMixYouTubeUploader-{version}-windows-x64-portable"
-    shutil.make_archive(str(archive), "zip", bundle.parent, bundle.name)
-    artifacts = [release / f"vMixYouTubeUploader-{version}-windows-x64-setup.exe", Path(str(archive) + ".zip")]
+    artifacts = [release / f"vMixYouTubeUploader-{version}-windows-x64-setup.exe"]
     checksums = []
     for path in artifacts:
         with path.open("rb") as stream:
@@ -123,15 +121,15 @@ def main():
     (release / "SHA256SUMS.txt").write_text("\n".join(checksums) + "\n", encoding="ascii")
     (release / "RELEASE-NOTES.md").write_text(
         f"# vMix YouTube Uploader {version}\n\n"
-        "Windows x64 installer and portable ZIP; Python is included.\n\n"
-        "Install using the setup EXE, or extract the entire portable ZIP and launch vMixYouTubeUploader.exe.\n"
+        "Windows x64 installer; Python is included.\n\n"
+        "Run the setup EXE to install or upgrade vMix YouTube Uploader.\n"
         "Connect your YouTube channel using your own Desktop OAuth JSON in Settings.\n"
         "This release is unsigned. Windows may display an unknown-publisher warning.\n"
         "Runtime settings/history are retained during upgrades and uninstall.\n\n"
         "Validated: automated suite and offline frozen application self-check.\n"
         "Before publishing, verify on a clean Windows machine and test a private YouTube upload.\n",
         encoding="utf-8")
-    print(f"\nRelease ready: {release}\nUpload the installer, ZIP, and SHA256SUMS.txt to a GitHub Release.", flush=True)
+    print(f"\nRelease ready: {release}\nUpload the installer and SHA256SUMS.txt to a GitHub Release.", flush=True)
 
 
 if __name__ == "__main__":

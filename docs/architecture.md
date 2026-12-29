@@ -91,7 +91,7 @@ The video ID and URL are persisted as soon as creation succeeds, before optional
 
 On **Update now**, the Setup asset is downloaded to `updates/<version>/` with `.part` files and HTTP Range resume, progress reporting, and cancellation. `SHA256SUMS.txt` is fetched and the SHA-256 must match before install; a mismatch deletes the download. Before launching Setup, `active_jobs()` checks the worker's YouTube/Drive and transcription busy flags and queue records that are uploading, approved/queued, transcribing, or uploading to Drive. If any are active, the user chooses to install when they finish (polled every 3 seconds) or postpone. The updater never writes queue, approval, or upload state.
 
-Installation writes `apply-update.cmd`, which waits for the app process to exit (up to 3 minutes) and then runs the installer with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /SP- /RELAUNCH=1`. The app then shuts down through its normal clean shutdown. `installer.iss` relaunches the app after a silent install only when `/RELAUNCH=1` is passed, and `CloseApplications=yes` lets Restart Manager close a lingering instance. Copies not installed by Setup (portable ZIP or source runs), detected from the installer's uninstall registry entry plus `unins000.exe`, never run the installer; they offer the release page or a verified portable ZIP download.
+Installation writes `apply-update.cmd`, which waits for the app process to exit (up to 3 minutes) and then runs the installer with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /SP- /RELAUNCH=1`. The app then shuts down through its normal clean shutdown. `installer.iss` relaunches the app after a silent install only when `/RELAUNCH=1` is passed, and `CloseApplications=yes` lets Restart Manager close a lingering instance. Every packaged (frozen) copy uses this installer path. When the app runs unfrozen from source, installation is disabled and the dialog shows a message.
 
 `--check-update [FILE]` performs one check, prints JSON (and writes it to FILE), and exits. It is used to verify GitHub API access and TLS in the frozen build.
 
@@ -105,7 +105,7 @@ The queue file picker submits `add_video` to the worker. `ManualQueue` validates
 
 ## Local Windows releases
 
-`scripts/build.ps1` drives `scripts/build_release.py`: dependency/version checks against `requirements-build.lock`, `pip check`, offline `pytest`, icon exports, a PyInstaller folder bundle (`packaging/uploader.spec`), a frozen `--self-test`, then Inno Setup and a portable ZIP.
+`scripts/build.ps1` drives `scripts/build_release.py`: dependency/version checks against `requirements-build.lock`, `pip check`, offline `pytest`, icon exports, a PyInstaller folder bundle (`packaging/uploader.spec`), a frozen `--self-test`, then Inno Setup. Each release publishes only the setup EXE and a `SHA256SUMS.txt` containing its checksum.
 
 `packaging/uploader.spec` explicitly collects:
 - Application icon (`app.ico`) and Windows keyring backend.

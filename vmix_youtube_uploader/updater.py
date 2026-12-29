@@ -16,7 +16,6 @@ import re
 import subprocess
 import sys
 import threading
-import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,8 +30,6 @@ log = logging.getLogger(__name__)
 GITHUB_REPO = "noctividus/youtube-uploader"
 LATEST_RELEASE_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 RELEASES_PAGE_URL = f"https://github.com/{GITHUB_REPO}/releases"
-APP_MUTEX_NAME = "vMixYouTubeUploader.Running"
-INSTALLER_APP_ID = "{39B1F19A-BDBC-45C8-BA04-0BA69C0F9C70}_is1"
 CHECKSUM_ASSET = "SHA256SUMS.txt"
 CHECK_INTERVAL_SECONDS = 24 * 60 * 60
 STARTUP_DELAY_MS = 15_000
@@ -44,7 +41,6 @@ STATE_FILE = "updates.json"
 FAKE_VERSION_ENV = "VMIX_UPLOADER_FAKE_VERSION"
 
 SETUP_ASSET_RE = re.compile(r"^vMixYouTubeUploader-(?P<version>[0-9][^-]*)-windows-x64-setup\.exe$", re.I)
-PORTABLE_ASSET_RE = re.compile(r"^vMixYouTubeUploader-(?P<version>[0-9][^-]*)-windows-x64-portable\.zip$", re.I)
 
 
 class UpdateError(Exception):
@@ -150,57 +146,13 @@ def installed_version() -> str:
     return "0.0.0"
 
 
-# ---------------------------------------------------------------- install mode
-
-def _registry_install_location() -> str | None:
-    if os.name != "nt":
-        return None
-    try:
-        import winreg
-    except ImportError:
-        return None
-    subkey = rf"Software\Microsoft\Windows\CurrentVersion\Uninstall\{INSTALLER_APP_ID}"
-    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
-        for access in (winreg.KEY_READ | winreg.KEY_WOW64_64KEY, winreg.KEY_READ | winreg.KEY_WOW64_32KEY):
-            try:
-                with winreg.OpenKey(root, subkey, 0, access) as key:
-                    value, _ = winreg.QueryValueEx(key, "InstallLocation")
-                    if value:
-                        return str(value)
-            except OSError:
-                continue
-    return None
+SOURCE_RUN_MESSAGE = (
+    "The app is running from source, so in-app installation is disabled. "
+    "Update the source checkout, or use the installed Windows application."
+)
 
 
-def _same_dir(left: Path, right: Path) -> bool:
-    try:
-        return os.path.normcase(str(left.resolve())) == os.path.normcase(str(right.resolve()))
-    except OSError:
-        return os.path.normcase(str(left)) == os.path.normcase(str(right))
-
-
-def is_installed_copy(executable: str | None = None, frozen: bool | None = None,
-                      install_location: str | None = None, lookup: bool = True) -> bool:
-    """True when running the copy installed by the Inno Setup installer.
-
-    Portable ZIP copies, and runs from source, are not installed copies. The
-    installer registers its AppId uninstall key with InstallLocation; the app
-    directory must match it and contain the uninstaller.
-    """
-    frozen = getattr(sys, "frozen", False) if frozen is None else frozen
-    if not frozen:
-        return False
-    exe_dir = Path(executable or sys.executable).parent
-    location = install_location if (install_location is not None or not lookup) else _registry_install_location()
-    if location and _same_dir(exe_dir, Path(location.strip().strip('"'))) and (exe_dir / "unins000.exe").is_file():
-        return True
-    if location:
-        return False
-    # Fallback when the uninstall entry is missing: default per-user location plus uninstaller.
-    default = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "vMix YouTube Uploader"
-    return bool(os.environ.get("LOCALAPPDATA")) and _same_dir(exe_dir, default) and (exe_dir / "unins000.exe").is_file()
-
-
+# ---------------------------------------------------------------- releases
 # ---------------------------------------------------------------- releases
 
 @dataclass(frozen=True)
@@ -219,7 +171,6 @@ class ReleaseInfo:
     page_url: str
     published_at: str
     setup: ReleaseAsset | None = None
-    portable: ReleaseAsset | None = None
     checksums: ReleaseAsset | None = None
 
 
@@ -249,7 +200,7 @@ def parse_release(payload: dict) -> ReleaseInfo | None:
     version = normalize_version(tag)
     if parse_version(version) is None:
         return None
-    setup = portable = checksums = None
+    setup = checksums = None
     for asset in payload.get("assets") or []:
         if not isinstance(asset, dict):
             continue
@@ -260,14 +211,12 @@ def parse_release(payload: dict) -> ReleaseInfo | None:
         item = ReleaseAsset(name, url, int(asset.get("size") or 0))
         if SETUP_ASSET_RE.match(name):
             setup = item
-        elif PORTABLE_ASSET_RE.match(name):
-            portable = item
         elif name.lower() == CHECKSUM_ASSET.lower():
             checksums = item
     return ReleaseInfo(
         version=version, tag=tag, name=str(payload.get("name") or tag),
         notes=str(payload.get("body") or ""), page_url=str(payload.get("html_url") or RELEASES_PAGE_URL),
-        published_at=str(payload.get("published_at") or ""), setup=setup, portable=portable, checksums=checksums,
+        published_at=str(payload.get("published_at") or ""), setup=setup, checksums=checksums,
     )
 
 
@@ -545,8 +494,7 @@ def format_checked(value: str) -> str:
 
 # ---------------------------------------------------------------- dialogs
 
-from PySide6.QtCore import Qt, QUrl, Signal  # noqa: E402
-from PySide6.QtGui import QDesktopServices  # noqa: E402
+from PySide6.QtCore import Signal  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton, QTextBrowser, QVBoxLayout,
 )
@@ -555,13 +503,13 @@ from PySide6.QtWidgets import (  # noqa: E402
 class UpdateDialog(QDialog):
     """Copper Cue dialog offering an available update."""
 
-    UPDATE, LATER, SKIP, OPEN_PAGE, DOWNLOAD_PORTABLE = "update", "later", "skip", "open_page", "download_portable"
+    UPDATE, LATER, SKIP = "update", "later", "skip"
     download_requested = Signal(str)
 
-    def __init__(self, release: ReleaseInfo, current_version: str, installed: bool, parent=None):
+    def __init__(self, release: ReleaseInfo, current_version: str, can_install: bool = True, parent=None):
         super().__init__(parent)
         self.release = release
-        self.installed = installed
+        self.can_install = can_install
         self.choice = self.LATER
         self.setWindowTitle("Update available - vMix YouTube Uploader")
         self.setModal(False)
@@ -576,9 +524,8 @@ class UpdateDialog(QDialog):
         heading = QLabel(f"Version {release.version} is available")
         set_widget_role(heading, "section")
         layout.addWidget(heading)
-        asset = release.setup if installed else release.portable
+        asset = release.setup
         size = format_size(asset.size) if asset else "unknown size"
-        kind = "installer" if installed else "portable ZIP"
         published = ""
         if release.published_at:
             try:
@@ -586,7 +533,7 @@ class UpdateDialog(QDialog):
                     release.published_at.replace("Z", "+00:00")).astimezone().strftime("%Y-%m-%d")
             except ValueError:
                 published = ""
-        self.summary = QLabel(f"New version: {release.version} · Installed version: {current_version} · Download: {kind}, {size}{published}")
+        self.summary = QLabel(f"New version: {release.version} · Installed version: {current_version} · Download: installer, {size}{published}")
         set_widget_role(self.summary, "muted")
         self.summary.setWordWrap(True)
         layout.addWidget(self.summary)
@@ -602,13 +549,11 @@ class UpdateDialog(QDialog):
         self.notice = QLabel()
         self.notice.setWordWrap(True)
         set_widget_role(self.notice, "muted")
-        if installed:
+        if can_install:
             self.notice.setText("The download is verified with SHA-256 before anything is installed. "
                                 "If an upload or transcription is running, the update waits until it finishes.")
         else:
-            self.notice.setText("This is a portable copy (not installed with Setup), so it cannot update itself. "
-                                "Open the release page or download the portable ZIP, then replace the app files "
-                                "while the app is closed. Your settings and history are stored separately.")
+            self.notice.setText(SOURCE_RUN_MESSAGE)
         layout.addWidget(self.notice)
 
         self.progress = QProgressBar()
@@ -632,20 +577,11 @@ class UpdateDialog(QDialog):
         buttons.addWidget(self.later_button)
         self.cancel_button = QPushButton("Cancel download")
         self.cancel_button.hide()
-        if installed:
-            self.primary_button = QPushButton("Update now")
-            buttons.addWidget(self.cancel_button)
-            buttons.addWidget(self.primary_button)
-            self.primary_button.clicked.connect(lambda: self._choose(self.UPDATE))
-        else:
-            self.secondary_button = QPushButton("Download portable ZIP")
-            self.secondary_button.setEnabled(release.portable is not None)
-            self.primary_button = QPushButton("Open release page")
-            buttons.addWidget(self.cancel_button)
-            buttons.addWidget(self.secondary_button)
-            buttons.addWidget(self.primary_button)
-            self.primary_button.clicked.connect(lambda: self._choose(self.OPEN_PAGE))
-            self.secondary_button.clicked.connect(lambda: self._choose(self.DOWNLOAD_PORTABLE))
+        self.primary_button = QPushButton("Update now")
+        self.primary_button.setEnabled(can_install)
+        buttons.addWidget(self.cancel_button)
+        buttons.addWidget(self.primary_button)
+        self.primary_button.clicked.connect(lambda: self._choose(self.UPDATE))
         set_button_variant(self.primary_button, "primary")
         self.primary_button.setDefault(True)
         layout.addLayout(buttons)
@@ -654,25 +590,20 @@ class UpdateDialog(QDialog):
 
     def _choose(self, choice: str) -> None:
         self.choice = choice
-        if choice in {self.UPDATE, self.DOWNLOAD_PORTABLE}:
+        if choice == self.UPDATE:
             # Keep the dialog open to show download progress; the controller starts the download.
-            self.download_requested.emit(choice)
+            if self.can_install:
+                self.download_requested.emit(choice)
             return
-        if choice == self.OPEN_PAGE:
-            self.accept()
-        else:
-            self.reject()
-
+        self.reject()
 
     def set_downloading(self, downloading: bool) -> None:
         self.progress.setVisible(downloading)
         self.progress_label.setVisible(downloading or bool(self.progress_label.text()))
         self.cancel_button.setVisible(downloading)
-        self.primary_button.setEnabled(not downloading)
+        self.primary_button.setEnabled(self.can_install and not downloading)
         self.skip_button.setEnabled(not downloading)
         self.later_button.setEnabled(not downloading)
-        if hasattr(self, "secondary_button"):
-            self.secondary_button.setEnabled(not downloading and self.release.portable is not None)
 
     def set_progress(self, done: int, total: int) -> None:
         if total > 0:
@@ -691,10 +622,7 @@ class UpdateDialog(QDialog):
 
     def offer_retry(self) -> None:
         self.set_downloading(False)
-        if self.installed:
-            self.primary_button.setText("Retry")
-        elif hasattr(self, "secondary_button"):
-            self.secondary_button.setText("Retry download")
+        self.primary_button.setText("Retry")
 
 
 class BusyJobsDialog(QDialog):
@@ -727,10 +655,6 @@ class BusyJobsDialog(QDialog):
         self.wait.clicked.connect(self.accept)
 
 
-def open_release_page(release: ReleaseInfo | None = None) -> None:
-    QDesktopServices.openUrl(QUrl(release.page_url if release else RELEASES_PAGE_URL))
-
-
 # ---------------------------------------------------------------- Qt coordinator
 
 from PySide6.QtCore import QObject, QTimer  # noqa: E402
@@ -749,7 +673,7 @@ class UpdateManager(QObject):
     install_requested = Signal()
 
     def __init__(self, data_dir: Path, *, auto_enabled: Callable[[], bool], jobs: Callable[[], list[str]],
-                 busy_ui: Callable[[], bool] | None = None, installed: bool | None = None,
+                 busy_ui: Callable[[], bool] | None = None, can_install: bool | None = None,
                  current_version: str | None = None, parent=None):
         super().__init__(parent)
         self.data_dir = Path(data_dir)
@@ -758,7 +682,7 @@ class UpdateManager(QObject):
         self.auto_enabled = auto_enabled
         self.jobs = jobs
         self.busy_ui = busy_ui or (lambda: False)
-        self.installed = is_installed_copy() if installed is None else installed
+        self.can_install = bool(getattr(sys, "frozen", False)) if can_install is None else can_install
         self.current_version = current_version or installed_version()
         self.dialog: UpdateDialog | None = None
         self.checking = False
@@ -857,7 +781,7 @@ class UpdateManager(QObject):
             "html_url": release.page_url, "published_at": release.published_at,
             "draft": False, "prerelease": False,
             "assets": [{"name": a.name, "browser_download_url": a.url, "size": a.size}
-                       for a in (release.setup, release.portable, release.checksums) if a is not None],
+                       for a in (release.setup, release.checksums) if a is not None],
         }
         try:
             self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -922,7 +846,7 @@ class UpdateManager(QObject):
         if self.dialog is not None:
             self.dialog.close()
             self.dialog.deleteLater()
-        dialog = UpdateDialog(release, self.current_version, self.installed)
+        dialog = UpdateDialog(release, self.current_version, self.can_install)
         self.dialog = dialog
         dialog.download_requested.connect(lambda choice: self._start_download(release, choice))
         dialog.cancel_button.clicked.connect(self.cancel_download)
@@ -938,8 +862,6 @@ class UpdateManager(QObject):
             except OSError:
                 pass
             self.status_changed.emit(self.describe_state())
-        elif dialog.choice == dialog.OPEN_PAGE:
-            open_release_page(dialog.release)
         if self.downloading and dialog is self.dialog:
             self.cancelled.set()
         if dialog is self.dialog:
@@ -949,17 +871,19 @@ class UpdateManager(QObject):
     def _start_download(self, release: ReleaseInfo, choice: str) -> None:
         if self.downloading:
             return
-        asset = release.setup if choice == UpdateDialog.UPDATE else release.portable
+        if not self.can_install:
+            if self.dialog:
+                self.dialog.set_status(SOURCE_RUN_MESSAGE)
+            return
+        asset = release.setup
         if asset is None:
             if self.dialog:
-                self.dialog.set_status("This release does not include the expected download. Opening the release page.", True)
-            open_release_page(release)
+                self.dialog.set_status("This release does not include the Windows installer. Nothing was installed.", True)
             return
         if release.checksums is None:
             if self.dialog:
                 self.dialog.set_status("This release has no SHA256SUMS.txt, so the download cannot be verified. "
-                                       "Opening the release page instead.", True)
-            open_release_page(release)
+                                       "Nothing was installed.", True)
             return
         self.downloading = True
         self.cancelled = threading.Event()
@@ -971,7 +895,6 @@ class UpdateManager(QObject):
             self.dialog.set_status("Starting download…")
         directory = updates_dir(self.data_dir) / release.version
         destination = directory / asset.name
-        portable = choice != UpdateDialog.UPDATE
         current = self.current_version
 
         def run() -> None:
@@ -996,7 +919,7 @@ class UpdateManager(QObject):
                 log.exception("Update download failed")
                 error = f"Update download failed: {type(exc).__name__}."
             try:
-                self.bridge.download_done.emit((token, release, portable), path, error)
+                self.bridge.download_done.emit((token, release), path, error)
             except RuntimeError:
                 pass
 
@@ -1022,7 +945,7 @@ class UpdateManager(QObject):
         self.dialog.set_progress(done, total)
 
     def _download_done(self, info: tuple, path: str, error: str) -> None:
-        token, release, portable = info
+        token, release = info
         if token != self._token:
             return
         self.downloading = False
@@ -1039,12 +962,6 @@ class UpdateManager(QObject):
                 dialog.set_downloading(False)
                 dialog.set_status(error, True)
                 dialog.offer_retry()
-            return
-        if portable:
-            if dialog:
-                dialog.set_downloading(False)
-                dialog.set_status(f"Verified download saved to {path}")
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent)))
             return
         if dialog:
             dialog.set_status("Download verified.")
@@ -1077,6 +994,9 @@ class UpdateManager(QObject):
         self._install(*self.ready_installer)
 
     def _install(self, release: ReleaseInfo, installer: Path) -> None:
+        if not self.can_install:
+            self.status_changed.emit(SOURCE_RUN_MESSAGE)
+            return
         if self.jobs():
             self.waiting_for_jobs = True
             self.jobs_timer.start()
@@ -1107,7 +1027,6 @@ def cli_check_update(output: str | None) -> int:
         "current_version": current,
         "latest_version": result.release.version if result.release else None,
         "message": result.message,
-        "installed_copy": is_installed_copy(),
         "frozen": bool(getattr(sys, "frozen", False)),
         "setup_asset": result.release.setup.name if result.release and result.release.setup else None,
         "setup_size": result.release.setup.size if result.release and result.release.setup else None,
