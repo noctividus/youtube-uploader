@@ -504,14 +504,14 @@ def write_install_helper(installer: Path, app_exe: Path, pid: int, directory: Pa
         "if errorlevel 1 goto install",
         "set /a TRIES+=1",
         "if %TRIES% GEQ 180 goto install",
-        "timeout /t 1 /nobreak >nul",
+        "ping -n 2 127.0.0.1 >nul",
         "goto wait",
         ":install",
         f'"{installer}" {params} /LOG="{log_path}"',
         "exit /b %ERRORLEVEL%",
         "",
     ])
-    helper.write_text(script, encoding="mbcs" if os.name == "nt" else "utf-8")
+    helper.write_bytes(script.replace("\r\n", "\n").replace("\n", "\r\n").encode("mbcs" if os.name == "nt" else "utf-8"))
     return helper
 
 
