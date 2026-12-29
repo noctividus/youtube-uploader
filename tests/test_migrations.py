@@ -9,7 +9,7 @@ from vmix_youtube_uploader.models import Snapshot
 def test_database_initializes_schema_and_reopens_without_reset(tmp_path):
     path = tmp_path / "queue.sqlite3"
     database = Database(path)
-    assert database.connection.execute("PRAGMA user_version").fetchone()[0] == 4
+    assert database.connection.execute("PRAGMA user_version").fetchone()[0] == 5
     database.close()
     reopened = Database(path)
     assert reopened.connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
@@ -39,6 +39,7 @@ def test_version_one_database_migrates_without_losing_recordings(tmp_path):
             "transcription_status", "transcription_due_at", "transcription_progress",
             "transcription_error", "transcript_txt", "transcript_srt", "transcript_json",
             "drive_status", "drive_folder_url", "drive_error",
+            "drive_folder_id", "drive_folder_name", "drive_files", "transcription_meta",
         ):
             connection.execute(f"ALTER TABLE recordings DROP COLUMN {col}")
         connection.execute("DROP TABLE upload_attempts")
@@ -51,7 +52,7 @@ def test_version_one_database_migrates_without_losing_recordings(tmp_path):
         assert rec.vmix_state == ""
         assert rec.transcription_status == "none"
         assert rec.drive_status == "none"
-        assert migrated.connection.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert migrated.connection.execute("PRAGMA user_version").fetchone()[0] == 5
         assert migrated.connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     finally:
         migrated.close()

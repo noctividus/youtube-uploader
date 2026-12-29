@@ -14,14 +14,14 @@ import requests
 
 from .config import Settings, load_settings, save_settings
 from .database import Database, now
-from .drive import DriveUploadJob, date_subfolder_name
+from .drive import DriveService, DriveUploadJob, date_subfolder_name
 from .files import exclusive_access, revalidate
 from .monitor import Monitor
 from .manual import ManualQueue
 from .transcription import TranscriptionJob, TranscriptionService
 from .vmix import VmixClient, VmixMonitor
 from .youtube_service import YouTubeService
-from .webhooks import Webhooks
+from .webhooks import Webhooks, drive_payload, recording_payload, transcription_payload
 
 log = logging.getLogger(__name__)
 
@@ -67,6 +67,7 @@ class Worker(QThread):
         self.youtube_account = {}
         self.youtube_busy = False
         self.transcription_busy = False
+        self.drive_busy = False
         self.webhooks = None
         self.settings = Settings()
         self.vmix_failed = False
@@ -76,11 +77,16 @@ class Worker(QThread):
     def _webhook(self, event, record=None, **details):
         if not self.webhooks or not self.settings.webhooks:
             return
+        if not any(event in endpoint.events for endpoint in self.settings.webhooks):
+            return
         data = dict(details)
-        if record:
-            data["recording"] = {"id": record.id, "filename": Path(record.path).name,
-                                 "size": record.size, "title": record.title, "source": record.source}
         try:
+            if record:
+                data["recording"] = recording_payload(record)
+                if event in {"transcription_completed", "transcripts_uploaded"}:
+                    data["transcription"] = transcription_payload(record)
+                if event in {"transcripts_uploaded", "upload_finished"}:
+                    data["drive"] = drive_payload(record)
             self.webhooks.enqueue(self.settings.webhooks, event, data)
         except Exception:
             # Delivery errors must never recursively generate Error webhooks.
@@ -94,7 +100,7 @@ class Worker(QThread):
         database.schedule_transcription(record_id, due_at, force=force)
 
     def _transcription_event(self, database: Database, kind: str, data: dict) -> None:
-        database.transcription_event(kind, data)
+        applied = database.transcription_event(kind, data)
         if kind == "started":
             self.transcription_busy = True
             self.transcription_progress.emit({"recording_id": data["recording_id"], "status": "transcribing", "progress": 0.0})
@@ -118,6 +124,8 @@ class Worker(QThread):
                 except ValueError:
                     rec = None
                 self._webhook("error", rec, operation="transcription", message=data.get("error", "Transcription failed."))
+            elif kind == "completed" and applied:
+                self._webhook("transcription_completed", database.get(data["recording_id"]))
 
     def _youtube_event(self, database, kind, data):
         if kind == "operation_error":
@@ -129,8 +137,14 @@ class Worker(QThread):
         elif kind == "drive_folders":
             self.drive_folders.emit(data)
         elif kind == "drive_done":
-            database.drive_event("uploaded", data)
+            self.drive_busy = False
+            if database.drive_event("uploaded", data):
+                self._webhook("transcripts_uploaded", database.get(data["recording_id"]))
+        elif kind == "drive_cancelled":
+            self.drive_busy = False
+            database.drive_event("cancelled", data)
         elif kind == "drive_failed":
+            self.drive_busy = False
             database.drive_event("failed", data)
             try:
                 rec = database.get(data["recording_id"])
@@ -219,9 +233,9 @@ class Worker(QThread):
             ))
             break
 
-    def _dispatch_drive_upload(self, database: Database, settings: Settings, youtube: YouTubeService) -> None:
+    def _dispatch_drive_upload(self, database: Database, settings: Settings, drive: DriveService) -> None:
         if (not settings.drive_folder_id or not self.youtube_account.get("drive_connected")
-                or self.youtube_busy):
+                or self.drive_busy):
             return
         pending = database.pending_drive_uploads()
         if not pending:
@@ -231,13 +245,16 @@ class Worker(QThread):
         if not files:
             return
         subfolder = date_subfolder_name(mtime_ns=record.mtime_ns)
-        database.drive_event("started", {"recording_id": record.id})
-        self.youtube_busy = True
-        youtube.submit("upload_drive", DriveUploadJob(
+        version = (record.identity, record.size, record.mtime_ns)
+        if not database.drive_event("started", {"recording_id": record.id, "version": version}):
+            return
+        self.drive_busy = True
+        drive.submit(DriveUploadJob(
             recording_id=record.id,
             root_folder_id=settings.drive_folder_id,
             subfolder_name=subfolder,
             files=files,
+            version=version,
         ))
 
     def run(self) -> None:
@@ -245,12 +262,15 @@ class Worker(QThread):
         client = None
         youtube = None
         transcription = None
+        drive = None
         try:
             self.data_dir.mkdir(parents=True, exist_ok=True)
             database = Database(self.data_dir / "queue.sqlite3")
             database.recover()
             youtube = YouTubeService(self.data_dir, lambda kind, data: self.submit("youtube_event", (kind, data)))
             youtube.start()
+            drive = DriveService(lambda: youtube.account, lambda kind, data: self.submit("youtube_event", (kind, data)))
+            drive.start()
             transcription = TranscriptionService(lambda kind, data: self.submit("transcription_event", (kind, data)))
             transcription.start()
             try:
@@ -296,6 +316,8 @@ class Worker(QThread):
                         elif command == "youtube":
                             if self.youtube_busy:
                                 raise ValueError("Wait for the current YouTube operation to finish.")
+                            if self.drive_busy:
+                                raise ValueError("Wait for the current Google Drive upload to finish.")
                             self.youtube_busy = True
                             youtube.submit(*payload)
                         elif command == "list_drive_folders":
@@ -328,6 +350,7 @@ class Worker(QThread):
                             self._webhook("upload_started", database.get(record.id), attempt_id=job.attempt_id,
                                           channel_id=job.channel_id, privacy=job.privacy)
                             self.reviewed.emit(record_id)
+                            self._dispatch_drive_upload(database, settings, drive)
                         elif command == "settings":
                             payload.validate()
                             save_settings(self.data_dir / "settings.json", payload)
@@ -434,7 +457,7 @@ class Worker(QThread):
                     self.status.emit("Monitoring paused")
                     self.vmix_status.emit("Monitoring paused")
                 self._dispatch_transcription(database, settings, transcription)
-                self._dispatch_drive_upload(database, settings, youtube)
+                self._dispatch_drive_upload(database, settings, drive)
                 records = database.all()
                 if records != previous_records:
                     self.records_changed.emit(records)
@@ -449,9 +472,13 @@ class Worker(QThread):
             if transcription:
                 transcription.stopping.set()
                 transcription.join(timeout=15)
+            if drive:
+                drive.stopping.set()
             if youtube:
                 youtube.stopping.set()
                 youtube.join()
+            if drive:
+                drive.join()
             # Persist final success/failure even when Exit was requested mid-operation.
             while not self.commands.empty():
                 command, payload = self.commands.get_nowait()

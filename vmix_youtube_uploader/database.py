@@ -1,5 +1,6 @@
 """SQLite repository. A single monitor worker owns this connection."""
 
+import json
 import sqlite3
 import uuid
 from datetime import datetime, timezone
@@ -27,7 +28,7 @@ class Database:
 
     def _migrate(self) -> None:
         version = self.connection.execute("PRAGMA user_version").fetchone()[0]
-        if version > 4:
+        if version > 5:
             raise RuntimeError("This database belongs to a newer application version.")
         if version == 0:
             with self.connection:
@@ -86,6 +87,14 @@ class Database:
                 self.connection.execute("ALTER TABLE recordings ADD COLUMN drive_folder_url TEXT")
                 self.connection.execute("ALTER TABLE recordings ADD COLUMN drive_error TEXT")
                 self.connection.execute("PRAGMA user_version=4")
+        if version < 5:
+            with self.connection:
+                self.connection.execute("BEGIN IMMEDIATE")
+                self.connection.execute("ALTER TABLE recordings ADD COLUMN drive_folder_id TEXT")
+                self.connection.execute("ALTER TABLE recordings ADD COLUMN drive_folder_name TEXT")
+                self.connection.execute("ALTER TABLE recordings ADD COLUMN drive_files TEXT")
+                self.connection.execute("ALTER TABLE recordings ADD COLUMN transcription_meta TEXT")
+                self.connection.execute("PRAGMA user_version=5")
 
     def close(self) -> None:
         self.connection.close()
@@ -139,7 +148,7 @@ class Database:
                             transcription_status='none', transcription_due_at=NULL,
                             transcription_progress=0.0, transcription_error=NULL,
                             transcript_txt=NULL, transcript_srt=NULL, transcript_json=NULL,
-                            drive_status='none', drive_folder_url=NULL, drive_error=NULL,
+                            drive_status='none', drive_folder_url=NULL, drive_error=NULL, drive_folder_id=NULL, drive_folder_name=NULL, drive_files=NULL, transcription_meta=NULL,
                             updated_at=? WHERE id=?
                     """, (snapshot.path, snapshot.size, snapshot.mtime_ns, Status.WAITING,
                           timestamp, record_id))
@@ -280,7 +289,7 @@ class Database:
                         transcription_status='none', transcription_due_at=NULL,
                         transcription_progress=0.0, transcription_error=NULL,
                         transcript_txt=NULL, transcript_srt=NULL, transcript_json=NULL,
-                        drive_status='none', drive_folder_url=NULL, drive_error=NULL,
+                        drive_status='none', drive_folder_url=NULL, drive_error=NULL, drive_folder_id=NULL, drive_folder_name=NULL, drive_files=NULL, transcription_meta=NULL,
                         updated_at=? WHERE id=?
                 """, (path, snapshot.size, snapshot.mtime_ns, Status.WAITING, now(), record_id))
         elif record.path != path or not record.available:
@@ -386,6 +395,9 @@ class Database:
                 self.connection.execute("""
                     UPDATE recordings SET transcription_status='pending', transcription_due_at=?,
                         transcription_progress=0.0, transcription_error=NULL,
+                        drive_folder_id=CASE WHEN drive_status='uploaded' THEN NULL ELSE drive_folder_id END,
+                        drive_folder_name=CASE WHEN drive_status='uploaded' THEN NULL ELSE drive_folder_name END,
+                        drive_files=CASE WHEN drive_status='uploaded' THEN NULL ELSE drive_files END,
                         drive_status=CASE WHEN drive_status='uploaded' THEN 'none' ELSE drive_status END,
                         updated_at=?
                     WHERE id=? AND transcription_status<>'transcribing'
@@ -400,7 +412,7 @@ class Database:
     def due_transcriptions(self, current_iso: str) -> list[Recording]:
         rows = self.connection.execute("""
             SELECT * FROM recordings
-            WHERE hidden=0 AND available=1 AND transcription_status='pending'
+            WHERE hidden=0 AND available=1 AND transcription_status='pending' AND drive_status<>'uploading'
               AND (transcription_due_at IS NULL OR transcription_due_at <= ?)
               AND status NOT IN (?, ?, ?)
               AND vmix_state NOT IN ('recording', 'interrupted')
@@ -408,21 +420,25 @@ class Database:
         """, (current_iso, Status.DETECTING, Status.WAITING, Status.SKIPPED)).fetchall()
         return [self._record(row) for row in rows]
 
-    def transcription_event(self, kind: str, data: dict) -> None:
+    def transcription_event(self, kind: str, data: dict) -> bool:
+        """Apply a transcription event. Returns False for stale or repeated results."""
         record_id = data["recording_id"]
         version = tuple(data["version"]) if data.get("version") is not None else None
         record = self.connection.execute("SELECT * FROM recordings WHERE id=?", (record_id,)).fetchone()
         if record is None:
-            return
+            return False
         if version is not None and (record["identity"], record["size"], record["mtime_ns"]) != version:
             # Source file changed while transcription was queued or running; ignore stale result.
-            return
+            return False
+        if kind == "completed" and record["transcription_status"] == "completed":
+            return False
         with self.connection:
             if kind == "started":
                 self.connection.execute("""
                     UPDATE recordings SET transcription_status='transcribing',
                         transcription_progress=0.0, transcription_error=NULL,
-                        drive_status='none', drive_error=NULL, updated_at=?
+                        drive_status='none', drive_error=NULL, drive_folder_id=NULL,
+                        drive_folder_name=NULL, drive_files=NULL, transcription_meta=NULL, updated_at=?
                     WHERE id=?
                 """, (now(), record_id))
             elif kind == "progress":
@@ -435,10 +451,12 @@ class Database:
                 self.connection.execute("""
                     UPDATE recordings SET transcription_status='completed',
                         transcription_progress=1.0, transcription_error=NULL,
-                        transcript_txt=?, transcript_srt=?, transcript_json=?,
-                        drive_status='none', drive_error=NULL, updated_at=?
+                        transcript_txt=?, transcript_srt=?, transcript_json=?, transcription_meta=?,
+                        drive_status='none', drive_error=NULL, drive_folder_id=NULL,
+                        drive_folder_name=NULL, drive_files=NULL, updated_at=?
                     WHERE id=?
-                """, (data.get("txt"), data.get("srt"), data.get("json"), now(), record_id))
+                """, (data.get("txt"), data.get("srt"), data.get("json"),
+                      json.dumps(data["summary"]) if data.get("summary") else None, now(), record_id))
             elif kind == "cancelled":
                 self.connection.execute("""
                     UPDATE recordings SET transcription_status='pending',
@@ -451,18 +469,33 @@ class Database:
                         transcription_error=?, updated_at=?
                     WHERE id=?
                 """, (data.get("error", "Transcription failed."), now(), record_id))
+        return True
 
     def pending_drive_uploads(self) -> list[Recording]:
+        """Completed transcripts of explicitly approved recordings, without waiting for YouTube."""
         rows = self.connection.execute("""
             SELECT * FROM recordings
-            WHERE status=? AND transcription_status='completed' AND drive_status='none'
+            WHERE (status=? OR (approved=1 AND status IN (?, ?)))
+              AND hidden=0 AND transcription_status='completed' AND drive_status='none'
               AND transcript_txt IS NOT NULL AND transcript_srt IS NOT NULL AND transcript_json IS NOT NULL
             ORDER BY id ASC
-        """, (Status.UPLOADED,)).fetchall()
+        """, (Status.UPLOADED, Status.APPROVED, Status.UPLOADING)).fetchall()
         return [self._record(row) for row in rows]
 
-    def drive_event(self, kind: str, data: dict) -> None:
+    def drive_event(self, kind: str, data: dict) -> bool:
+        """Apply a Drive event. Returns False when the result is stale or already recorded."""
         record_id = data["recording_id"]
+        version = tuple(data["version"]) if data.get("version") is not None else None
+        record = self.connection.execute("SELECT * FROM recordings WHERE id=?", (record_id,)).fetchone()
+        if record is None:
+            return False
+        if version is not None and (record["identity"], record["size"], record["mtime_ns"]) != version:
+            return False
+        expected = "none" if kind == "started" else "uploading"
+        if record["drive_status"] != expected:
+            return False
+        if kind == "started" and record["transcription_status"] != "completed":
+            return False
         with self.connection:
             if kind == "started":
                 self.connection.execute("""
@@ -470,12 +503,21 @@ class Database:
                     WHERE id=?
                 """, (now(), record_id))
             elif kind == "uploaded":
+                files = data.get("files")
                 self.connection.execute("""
-                    UPDATE recordings SET drive_status='uploaded', drive_folder_url=?, drive_error=NULL, updated_at=?
+                    UPDATE recordings SET drive_status='uploaded', drive_folder_url=?, drive_folder_id=?,
+                        drive_folder_name=?, drive_files=?, drive_error=NULL, updated_at=?
                     WHERE id=?
-                """, (data.get("folder_url"), now(), record_id))
+                """, (data.get("folder_url"), data.get("folder_id"), data.get("folder_name"),
+                      json.dumps(files) if files else None, now(), record_id))
+            elif kind == "cancelled":
+                self.connection.execute("""
+                    UPDATE recordings SET drive_status='none', drive_error=NULL, updated_at=?
+                    WHERE id=?
+                """, (now(), record_id))
             elif kind == "failed":
                 self.connection.execute("""
                     UPDATE recordings SET drive_status='failed', drive_error=?, updated_at=?
                     WHERE id=?
                 """, (data.get("error", "Google Drive upload failed."), now(), record_id))
+        return True

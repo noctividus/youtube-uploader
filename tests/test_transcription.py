@@ -335,6 +335,10 @@ def test_transcription_service_emits_lifecycle_events(tmp_path, monkeypatch):
     assert kinds[0] == "started"
     assert "progress" in kinds
     assert kinds[-1] == "completed"
+    summary = events[-1][1]["summary"]
+    assert summary["status"] == "completed" and summary["has_speech"] is True
+    assert summary["duration_seconds"] == 2.0
+    assert "Hello world" not in repr(summary)
 
 
 def test_transcription_settings_round_trip_and_validation(tmp_path):

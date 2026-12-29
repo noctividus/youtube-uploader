@@ -476,6 +476,19 @@ def transcribe_recording(
     }
 
 
+def transcription_summary(data: dict) -> dict:
+    """Summarize transcript metadata without including any transcript text."""
+    duration = data.get("duration")
+    return {
+        "status": "completed",
+        "language": data.get("language") or None,
+        "model": data.get("model") or None,
+        "duration_seconds": float(duration) if isinstance(duration, (int, float)) else None,
+        "word_count": int(data.get("word_count") or 0),
+        "has_speech": bool(data.get("speech_detected")),
+    }
+
+
 def safe_transcription_error(exc: Exception) -> str:
     if isinstance(exc, FileNotFoundError):
         return "Recording file could not be found for transcription."
@@ -531,6 +544,7 @@ class TranscriptionService(threading.Thread):
                         "txt": result["txt"],
                         "srt": result["srt"],
                         "json": result["json"],
+                        "summary": transcription_summary(result.get("data") or {}),
                     },
                 )
             except TranscriptionCancelled:

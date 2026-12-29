@@ -10,7 +10,7 @@ This README is the single guide to installing, using, and updating the app. Deve
 - **Explicit Approval & Safe Defaults:** Nothing uploads automatically. Every video requires explicit confirmation of channel, title, description, privacy (defaults to **Private**), and optional playlist before transfer. Source recordings are never modified or deleted.
 - **Manual Queue & Recovery:** Add finished recordings anytime via **Add Video**, and recover interrupted vMix recordings (after disconnect, sleep, or restart) via **Mark Finished**, which runs the standard file-access and fingerprint checks.
 - **Bundled Local GPU Transcription:** Automatically schedules local transcription after a configurable post-recording delay (default **5 minutes**) using bundled `faster-whisper` (`large-v3-turbo`, CUDA `float16` with automatic CPU `int8` fallback, Silero VAD, and bundled `ffmpeg.exe`). Displays a live progress bar in both the Queue and Review windows and writes `<stem>.txt`, `<stem>.srt`, and `<stem>.words.json` beside the recording.
-- **Google Drive Transcript Upload:** Uploads completed `.txt`, `.srt`, and `.words.json` sidecars into a date-stamped subfolder (`<Selected Folder>/<YYYYMMDD> Transcripts/`) once the approved YouTube upload finishes. YouTube upload success is always persisted before Drive runs.
+- **Google Drive Transcript Upload:** Uploads completed `.txt`, `.srt`, and `.words.json` sidecars into a date-stamped subfolder (`<Selected Folder>/<YYYYMMDD> Transcripts/`) as soon as you approve the recording, at the same time as the YouTube upload.
 - **Authenticated Webhooks:** Durable SQLite outbox delivering JSON lifecycle events with Windows DPAPI-encrypted custom headers and bounded retries.
 - **In-App Updates:** Checks GitHub Releases for new versions and installs an update only after you agree.
 - **Copper Cue Dark UI:** Studio-grade PySide6 dark hardware interface (obsidian/graphite surfaces, burnished copper-amber accents, thin cue progress bars, semantic queue status colors, and Windows immersive dark title bars).
@@ -34,7 +34,7 @@ Pre-built Windows x64 releases include Python, PySide6, `faster-whisper`, NVIDIA
 5. Connect your Google account as described in [Google Cloud & OAuth Setup](#google-cloud--oauth-setup).
 6. In **Settings → Triggers**, leave **Use vMix recording events instead of folder monitoring** enabled (the default), enable the Web Controller in vMix, and click **Test connection**. To monitor folders instead, turn that option off and add folders in **Settings → Files**. Optionally configure **Transcription & Drive** and **Webhooks**, then click **Save**.
 
-**One-time manual install for earlier versions:** v0.1.0, v0.2.0, and v0.3.0 do not have the in-app updater. If you use one of those versions, download the v0.4.0 installer, the first release that includes the updater, and run it **once, by hand**. First wait for active uploads, transcriptions, and Drive uploads to finish, then choose **Exit** from the app's system tray menu. The installer upgrades the existing app and keeps your settings, history, and credentials. After that, later releases install automatically from inside the app when you approve them (see [Updates](#updates)).
+**One-time manual install for earlier versions:** v0.1.0, v0.2.0, and v0.3.0 do not have the in-app updater. If you use one of those versions, download the latest installer (the updater has been included since v0.4.0) and run it **once, by hand**. First wait for active uploads, transcriptions, and Drive uploads to finish, then choose **Exit** from the app's system tray menu. The installer upgrades the existing app and keeps your settings, history, and credentials. After that, later releases install automatically from inside the app when you approve them (see [Updates](#updates)).
 
 To upgrade manually at any other time, follow the same steps: finish active work, exit the app, and run the newer installer. You can uninstall the app from Windows Settings; your per-user data is retained.
 
@@ -92,7 +92,7 @@ The app lives in the Windows system tray. Closing a window does not exit the app
    - `<stem>.txt` — plain text, one segment per line (or `[No speech detected]` / `[No audio track]`)
    - `<stem>.srt` — standard SubRip captions
    - `<stem>.words.json` — metadata + word-level timestamps and probabilities
-6. **Google Drive Upload:** When an approved video finishes uploading to YouTube **and** its transcript is ready (in either order), the app creates or reuses `<Selected Folder>/<YYYYMMDD> Transcripts/` in Google Drive and uploads/updates all three sidecar files idempotently. Double-click the `TRANSCRIPT` cell in the Queue window to open the Drive folder in your browser.
+6. **Google Drive Upload:** As soon as you approve a recording **and** its transcript is ready, the app uploads the transcripts to Drive at the same time as the YouTube upload. If transcription finishes after you approve, the Drive upload starts right away, even while the video is still uploading. Recordings that are waiting for review or skipped are never sent to Drive. If a YouTube upload fails before the Drive upload has started, the Drive upload waits until you approve the recording again. The app creates or reuses `<Selected Folder>/<YYYYMMDD> Transcripts/` in Google Drive and uploads/updates all three sidecar files idempotently. Double-click the `TRANSCRIPT` cell in the Queue window to open the Drive folder in your browser.
 
 ---
 
@@ -104,10 +104,85 @@ Open **Settings** from the system tray menu or the Queue window header:
 | --- | --- |
 | **Files** | Watched recording folders and allowed file extensions (used only when vMix trigger is disabled). |
 | **Triggers** | **vMix** (default): enable/disable vMix mode, API URL (default `http://127.0.0.1:8088/api/`), poll interval, and live **Test connection**. **Stability Trigger** (filesystem mode only): stability period (default 60s) and periodic scan interval. |
-| **Webhooks** | Add/remove HTTP endpoints, encrypted custom auth headers (e.g. `Authorization: Bearer ...`, `X-API-Key`), and subscribed lifecycle events (`recording_detected`, `recording_completed`, `upload_started`, `upload_completed`, `upload_failed`, `error`). |
+| **Webhooks** | Add/remove HTTP endpoints, encrypted custom auth headers (e.g. `Authorization: Bearer ...`, `X-API-Key`), and the events each endpoint receives. See [Webhooks](#webhooks) for the event list and payload. |
 | **General** | Tray notifications toggle, default video description template, and **Updates** (automatic update checks, current version, last checked time, **Check for updates now**). |
 | **YouTube** | Import Desktop OAuth client JSON, **Connect / Refresh channel**, view connected channel, or **Disconnect**. |
 | **Transcription & Drive** | Enable/disable automatic transcription, post-recording delay (minutes), Whisper model (`large-v3-turbo`, `large-v3`, `medium`, `small`, `base`, or custom), optional language code (blank = auto-detect), and **Browse Google Drive…** folder picker with live `<Folder>/<YYYYMMDD> Transcripts` preview. |
+
+---
+
+## Webhooks
+
+In **Settings → Webhooks**, add an endpoint URL, optional authentication headers such as `X-API-Key`, and choose which events to send. Each endpoint receives an HTTP POST with a JSON body and these headers: `Content-Type: application/json`, `X-Webhook-Id`, `X-Webhook-Event`, and any authentication headers you added.
+
+Endpoints saved before v0.5.0 keep their existing choices. Select **Transcription Completed** and **Transcripts Uploaded** on those endpoints to receive the new events.
+
+### Events
+
+| Setting | `event` | Sent when | Extra `data` fields |
+| --- | --- | --- | --- |
+| **Recording Started** | `recording_started` | vMix starts recording, or folder monitoring sees a new file | `observed` (vMix) or `evidence` (folder monitoring) |
+| **Recording Finished** | `recording_finished` | vMix stops recording, or a new file in a watched folder is stable | `evidence` (folder monitoring only) |
+| **Transcription Completed** | `transcription_completed` | The local `.txt`, `.srt`, and `.words.json` files have been written | `transcription` |
+| **Upload Started** | `upload_started` | You approve a recording and the YouTube upload starts | `attempt_id`, `channel_id`, `privacy` |
+| **Upload Finished** | `upload_finished` | The video has been created on YouTube | `attempt_id`, `youtube_id`, `youtube_url`, and `drive` (`null` if the transcripts are not in Drive yet) |
+| **Transcripts Uploaded** | `transcripts_uploaded` | All transcript files have been uploaded to Google Drive | `drive`, `transcription` |
+| **Error** | `error` | An upload, transcription, Drive upload, monitoring, or other operation fails | `operation`, `message`; YouTube upload errors also include `attempt_id` and `ambiguous` |
+
+Because Drive and YouTube uploads run at the same time, `transcripts_uploaded` can arrive before or after `upload_finished`. `transcription_completed` usually arrives before you approve the recording.
+
+### Payload
+
+Every request uses this version 2 envelope:
+
+```json
+{
+  "id": "3b1f9c2e-5d0a-4f6e-9a7b-1c2d3e4f5a6b",
+  "event": "transcripts_uploaded",
+  "version": 2,
+  "occurred_at": "2026-12-25T04:10:00.000000+00:00",
+  "data": {
+    "recording": {
+      "id": 42,
+      "filename": "talk.mp4",
+      "size": 2147483648,
+      "title": "Talk",
+      "source": "vmix",
+      "recorded_at": "2026-12-25T03:30:00.000000+00:00",
+      "recording_date": "2026-12-24",
+      "status": "Uploading",
+      "youtube_id": null,
+      "youtube_url": null
+    },
+    "transcription": {
+      "status": "completed",
+      "language": "en",
+      "model": "large-v3-turbo",
+      "duration_seconds": 3600.5,
+      "word_count": 8120,
+      "has_speech": true
+    },
+    "drive": {
+      "folder_id": "FOLDER_ID",
+      "folder_name": "20261224 Transcripts",
+      "folder_url": "https://drive.google.com/drive/folders/FOLDER_ID",
+      "files": {
+        "txt": {"id": "TXT_ID", "name": "talk.txt", "url": "https://drive.google.com/file/d/TXT_ID/view"},
+        "srt": {"id": "SRT_ID", "name": "talk.srt", "url": "https://drive.google.com/file/d/SRT_ID/view"},
+        "words": {"id": "WORDS_ID", "name": "talk.words.json", "url": "https://drive.google.com/file/d/WORDS_ID/view"}
+      }
+    }
+  }
+}
+```
+
+- `data.recording` is included on every event about a recording. General errors such as a lost vMix connection omit it.
+- `recorded_at` is the file's modification time in UTC. `recording_date` is the local date used for the `YYYYMMDD Transcripts` folder. Both are `null` on a `recording_started` event sent before the recording file exists.
+- `status` is the recording's queue status when the event fired. `youtube_id` and `youtube_url` are `null` until the YouTube upload finishes.
+- `transcription.language` and `transcription.duration_seconds` can be `null`.
+- `drive` is `null` on `upload_finished` when the transcripts are not in Drive yet, or when they were uploaded by a version before v0.5.0 that did not save Drive file IDs.
+- Payloads never include transcript text, credentials, tokens, or upload session URLs.
+- Failed deliveries are retried, up to three attempts in total, with the same `id`, so receivers can ignore repeats.
 
 ---
 

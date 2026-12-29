@@ -9,6 +9,7 @@ The database uses WAL, FULL synchronous writes, transactions, schema constraints
 - **Version 2:** Recording `source` (`filesystem`, `vmix`, `manual`) and `vmix_state`.
 - **Version 3:** `upload_attempts` history table, `current_attempt`, and `upload_ambiguous` duplicate-risk tracking.
 - **Version 4:** Transcription and Google Drive columns (`transcription_status`, `transcription_due_at`, `transcription_progress`, `transcription_error`, `transcript_txt`, `transcript_srt`, `transcript_json`, `drive_status`, `drive_folder_url`, `drive_error`).
+- **Version 5:** `drive_folder_id`, `drive_folder_name`, `drive_files` (JSON map of `txt`, `srt`, and `words` to their Drive `id`, `name`, and `url`), and `transcription_meta` (JSON summary of the transcription without transcript text). Existing rows are kept; rows uploaded before version 5 have no stored Drive IDs.
 
 Unknown newer schema versions fail visibly rather than rewriting data. Application settings use an fsynced temporary JSON file followed by atomic replacement. Neither source videos nor user credentials are stored in the repository.
 
@@ -63,17 +64,18 @@ The worker resets readiness observation after a long scheduling gap (over `max(1
 
 `drive.py` handles Google Drive folder browsing and dated transcript uploads using the same Desktop OAuth credential stored in Windows Credential Manager (requiring the `drive` scope alongside `youtube.force-ssl`):
 
-- **Ordering guarantee:** YouTube upload success (video ID and URL) is always persisted to SQLite *before* any Google Drive upload begins. A Drive failure never rolls back or obscures a successful YouTube upload.
-- **Dual-trigger dispatch:** A Drive upload becomes eligible once a recording has `status == Uploaded`, `transcription_status == 'completed'`, a configured `drive_folder_id`, and `drive_status in {'none', 'pending'}`. This works whether YouTube upload finishes before transcription or transcription finishes first.
-- **Idempotency:** `find_or_create_folder()` locates or creates `<YYYYMMDD> Transcripts` inside the user's selected root folder (using the recording's local completion/detection date). `upload_transcript_files()` updates existing files with matching names in that subfolder or creates new ones, preventing duplicate sidecars on retry.
+- **Concurrent dispatch:** `DriveService` is a dedicated thread with its own Google credentials object and HTTP client, so transcript uploads run alongside the YouTube upload. A Drive upload becomes eligible when `transcription_status == 'completed'`, `drive_status == 'none'`, a `drive_folder_id` is configured, and the recording is either explicitly approved (`approved=1` with `Approved / Queued` or `Uploading`) or already `Uploaded`. The worker dispatches immediately on approval and on every tick, so a transcription that finishes after approval uploads right away.
+- **Approval gate:** `Ready for Review`, `Skipped`, hidden, and `Failed` recordings never start a Drive upload. A Drive upload already in progress finishes even if YouTube fails meanwhile. A Drive failure only changes Drive columns.
+- **Stale results:** Drive events carry the file version and apply only to the expected state transition. While a Drive upload is running, a requested re-transcription waits. A Drive upload interrupted by shutdown returns to `none` and is retried idempotently after restart when the recording is still eligible.
+- **Idempotency:** `find_or_create_folder()` locates or creates `<YYYYMMDD> Transcripts` inside the user's selected root folder (using the local date of the recording file's modification time). `upload_transcript_files()` updates existing files with matching names in that subfolder or creates new ones, preventing duplicate sidecars on retry.
 
 ## YouTube connection and transfer
 
-`youtube_service.py` runs OAuth, YouTube uploads, and Google Drive calls on a dedicated serial Python thread, separate from vMix polling and GPU transcription. It returns events through the worker's command queue; only the Qt worker writes SQLite. Account changes are blocked during a transfer. Desktop OAuth uses a random loopback port, state verification, and PKCE with a three-minute sign-in timeout. The explicit Windows keyring backend stores the imported client and refresh credentials, without a plaintext fallback. Google API errors are sanitized before reaching UI/logs.
+`youtube_service.py` runs OAuth, YouTube uploads, and Google Drive folder browsing on a dedicated serial Python thread, separate from vMix polling and GPU transcription. It returns events through the worker's command queue; only the Qt worker writes SQLite. Account changes are blocked during a YouTube or Drive transfer. Desktop OAuth uses a random loopback port, state verification, and PKCE with a three-minute sign-in timeout. The explicit Windows keyring backend stores the imported client and refresh credentials, without a plaintext fallback. Google API errors are sanitized before reaching UI/logs.
 
 `youtube.py` checks the currently authorized channel against the approved channel ID before insertion. Uploads use 8 MiB resumable chunks, bounded retries within one known session, and progress/speed/ETA events. The custom authorized transport excludes only `308` from `httplib2` redirect codes and uses a 120-second socket timeout. Retry delays honor `Retry-After` (both integer seconds and HTTP-date values) capped at **10 minutes** (`MAX_RETRY_AFTER_SECONDS = 600.0`) and remain interruptible on shutdown.
 
-The video ID and URL are persisted as soon as creation succeeds, before optional playlist placement or Google Drive transcript upload. Playlist or Drive failure is surfaced as a warning without losing the YouTube result.
+The video ID and URL are persisted as soon as creation succeeds, before optional playlist placement. Playlist or Drive failure is surfaced as a warning without losing the YouTube result.
 
 ## UI visual theme (Copper Cue)
 
@@ -98,6 +100,8 @@ Installation writes `apply-update.cmd`, which waits for the app process to exit 
 ## Webhook delivery
 
 The monitoring worker snapshots selected endpoints into a separate durable SQLite outbox when an event occurs. A dedicated HTTP thread delivers JSON without blocking monitoring, transcription, or uploads. Headers use current-user Windows DPAPI encryption, retries preserve the event ID (at-least-once delivery, 3-attempt limit), and HTTP redirects, ambient netrc, and environment proxies are disabled.
+
+Payload version 2 (`webhooks.PAYLOAD_VERSION`) keeps the envelope `id`, `event`, `version`, `occurred_at`, and `data`. `recording_payload()` builds `data.recording`, `transcription_payload()` reads the stored `transcription_meta` (falling back to the `.words.json` sidecar for older rows), and `drive_payload()` builds `data.drive` from the version 5 columns or returns `null`. `transcription_completed` and `transcripts_uploaded` fire only when the database accepts that state transition, so repeated or stale worker results are ignored. The event list and fields are documented in the [README](../README.md#webhooks).
 
 ## Manual queue entries
 
