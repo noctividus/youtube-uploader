@@ -22,7 +22,7 @@ The user has authorized the local review workflow, vMix integration, YouTube con
 - Identify files using more than filenames. Reconcile persisted state on startup without resurfacing unchanged uploaded or skipped recordings, and preserve unchanged queue state when vMix re-observes the same file version.
 - Queue newly discovered existing recordings for review; never auto-upload them.
 - Persist metadata, approval, progress, transcription/Drive state, and upload outcomes transactionally. An altered file must not inherit approval or stale transcripts for an earlier version.
-- Always persist YouTube upload success before starting Google Drive transcript upload; a Drive error must never lose or roll back a successful YouTube upload.
+- Google Drive transcript uploads may start only after explicit approval and run concurrently with the YouTube upload. A Drive error must never lose, delay, or roll back a YouTube upload.
 - Process uploads sequentially by default. Do not automatically retry ambiguous outcomes that could produce duplicate videos. Require confirmation when safe session recovery is unavailable.
 - Do not hardcode, log, commit, or package OAuth credentials, tokens, or resumable session secrets. Use secure credential storage.
 - vMix integration is optional, read-only, and resilient to disconnection. Do not remotely start or stop recording.
