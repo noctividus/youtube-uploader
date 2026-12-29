@@ -15,6 +15,7 @@ from .config import Settings
 from .logging_setup import configure_logging
 from .models import Recording, Status
 from .theme import apply_theme
+from .updater import UpdateManager, active_jobs
 from .ui import QueueWindow, ReviewWindow, SettingsWindow
 from .worker import Worker
 
@@ -82,6 +83,7 @@ class Controller(QObject):
         self.pause_action = self.menu.addAction("Pause Monitoring")
         self.pause_action.setCheckable(True)
         self.pause_action.toggled.connect(self.pause)
+        self.check_updates_action = self.menu.addAction("Check for Updates…", self.check_for_updates)
         self.menu.addAction("View Logs", lambda: QDesktopServices.openUrl(
             QUrl.fromLocalFile(str(data_dir / "logs" / "uploader.log"))))
         self.menu.addSeparator()
@@ -111,6 +113,15 @@ class Controller(QObject):
         self.timer.start()
         self.tray.show()
         self.worker.start()
+        self.updater = UpdateManager(
+            data_dir,
+            auto_enabled=lambda: self.settings.auto_check_updates,
+            jobs=lambda: active_jobs(self.worker, list(self.records.values())),
+            busy_ui=lambda: bool(self.review_window and self.review_window.isVisible()),
+        )
+        self.updater.status_changed.connect(self.update_status_changed)
+        self.updater.install_requested.connect(self.shutdown)
+        self.updater.start()
 
     @Slot(str)
     def status_changed(self, status: str) -> None:
@@ -186,7 +197,17 @@ class Controller(QObject):
         self.settings_window.vmix_connection.setText(self.vmix_status_text)
         self.settings_window.vmix_test_requested.connect(lambda url: self.worker.submit("vmix_test", url))
         self.settings_window.saved.connect(lambda settings: self.worker.submit("settings", settings))
+        self.settings_window.check_updates_requested.connect(self.check_for_updates)
+        self.settings_window.update_status_label.setText(self.updater.describe_state())
         self.settings_window.show()
+
+    def check_for_updates(self) -> None:
+        self.updater.check(manual=True)
+
+    @Slot(str)
+    def update_status_changed(self, message: str) -> None:
+        if self.settings_window:
+            self.settings_window.update_status_label.setText(message)
 
     @Slot(str)
     def webhook_status_changed(self, message):
@@ -299,6 +320,7 @@ class Controller(QObject):
         if self.closing:
             return
         self.closing = True
+        self.updater.stop()
         self.timer.stop()
         self.menu.setEnabled(False)
         self.status_changed("Shutting down…")
@@ -336,7 +358,12 @@ def main() -> int:
         shell.SetCurrentProcessExplicitAppUserModelID("vMix.YouTubeUploader")
     parser = argparse.ArgumentParser(description="vMix YouTube Uploader local recording review")
     parser.add_argument("--data-dir", type=Path, help="Override per-user state directory (for isolated testing)")
+    parser.add_argument("--check-update", nargs="?", const="", metavar="FILE",
+                        help="Check GitHub Releases for a newer version, print JSON (optionally to FILE), and exit")
     args = parser.parse_args()
+    if args.check_update is not None:
+        from .updater import cli_check_update
+        return cli_check_update(args.check_update or None)
     app = QApplication(sys.argv[:1])
     app.setApplicationName("vMix YouTube Uploader")
     app.setOrganizationName("vMix YouTube Uploader")

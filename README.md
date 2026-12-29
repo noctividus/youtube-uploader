@@ -2,6 +2,8 @@
 
 A Windows system-tray application for reviewing completed vMix recordings, transcribing them locally on the host GPU, uploading approved videos to YouTube, uploading transcript files to Google Drive, and sending authenticated webhook notifications.
 
+This README is the single guide to installing, using, and updating the app. Developers can find internal details in [docs/architecture.md](docs/architecture.md) and [AGENTS.md](AGENTS.md).
+
 ## Features
 
 - **vMix Recording Monitoring (default trigger):** Polls the read-only vMix HTTP XML API to track primary recording starts and stops, creating durable queue entries and opening the confirmation window when recording stops. Never remotely starts or stops vMix.
@@ -10,6 +12,7 @@ A Windows system-tray application for reviewing completed vMix recordings, trans
 - **Bundled Local GPU Transcription:** Automatically schedules local transcription after a configurable post-recording delay (default **5 minutes**) using bundled `faster-whisper` (`large-v3-turbo`, CUDA `float16` with automatic CPU `int8` fallback, Silero VAD, and bundled `ffmpeg.exe`). Displays a live progress bar in both the Queue and Review windows and writes `<stem>.txt`, `<stem>.srt`, and `<stem>.words.json` beside the recording.
 - **Google Drive Transcript Upload:** Uploads completed `.txt`, `.srt`, and `.words.json` sidecars into a date-stamped subfolder (`<Selected Folder>/<YYYYMMDD> Transcripts/`) once the approved YouTube upload finishes. YouTube upload success is always persisted before Drive runs.
 - **Authenticated Webhooks:** Durable SQLite outbox delivering JSON lifecycle events with Windows DPAPI-encrypted custom headers and bounded retries.
+- **In-App Updates:** Checks GitHub Releases for new versions and installs an update only after you agree.
 - **Copper Cue Dark UI:** Studio-grade PySide6 dark hardware interface (obsidian/graphite surfaces, burnished copper-amber accents, thin cue progress bars, semantic queue status colors, and Windows immersive dark title bars).
 
 ---
@@ -18,14 +21,26 @@ A Windows system-tray application for reviewing completed vMix recordings, trans
 
 Pre-built Windows x64 releases include Python, PySide6, `faster-whisper`, NVIDIA cuBLAS/cuDNN/NVRTC runtime DLLs, `onnxruntime` / Silero VAD, and `ffmpeg.exe` / `ffprobe.exe`.
 
-1. **Setup EXE (recommended):** Run `vMixYouTubeUploader-<version>-windows-x64-setup.exe` for a per-user install (no admin rights required) with optional desktop and startup shortcuts.
-2. **Portable ZIP:** Extract the entire `vMixYouTubeUploader-<version>-windows-x64-portable.zip` archive and launch `vMixYouTubeUploader.exe`.
+1. From [GitHub Releases](https://github.com/noctividus/youtube-uploader/releases), download `vMixYouTubeUploader-<version>-windows-x64-setup.exe`. Each release contains the installer and `SHA256SUMS.txt`.
+2. Optional: verify the download before running it. Download `SHA256SUMS.txt` into the same folder and compare the two values in PowerShell, replacing `<version>` with the release version:
 
-> **Upgrading:** Close any running instance from the system tray (**Exit**) before installing or launching a new build. Both installed and portable builds share the same per-user data directory, and settings/history/credentials are retained across upgrades and uninstall.
+   ```powershell
+   Get-FileHash .\vMixYouTubeUploader-<version>-windows-x64-setup.exe -Algorithm SHA256
+   Get-Content .\SHA256SUMS.txt
+   ```
+
+3. Run the installer. It installs for your Windows user only, with no administrator rights, by default in `%LOCALAPPDATA%\Programs\vMix YouTube Uploader`. You can optionally create a desktop shortcut and start the app when you sign in to Windows. The installer is unsigned, so Windows SmartScreen may show an unknown-publisher warning.
+4. Launch **vMix YouTube Uploader** from the Start menu. The app runs in the system tray.
+5. Connect your Google account as described in [Google Cloud & OAuth Setup](#google-cloud--oauth-setup).
+6. In **Settings → Triggers**, leave **Use vMix recording events instead of folder monitoring** enabled (the default), enable the Web Controller in vMix, and click **Test connection**. To monitor folders instead, turn that option off and add folders in **Settings → Files**. Optionally configure **Transcription & Drive** and **Webhooks**, then click **Save**.
+
+**One-time manual install for earlier versions:** v0.1.0, v0.2.0, and v0.3.0 do not have the in-app updater. If you use one of those versions, download the installer for the first release that includes the updater and run it **once, by hand**. First wait for active uploads, transcriptions, and Drive uploads to finish, then choose **Exit** from the app's system tray menu. The installer upgrades the existing app and keeps your settings, history, and credentials. After that, later releases install automatically from inside the app when you approve them (see [Updates](#updates)).
+
+To upgrade manually at any other time, follow the same steps: finish active work, exit the app, and run the newer installer. You can uninstall the app from Windows Settings; your per-user data is retained.
 
 ### Runtime Data & Security
 
-- **App data folder:** `%LOCALAPPDATA%\vMix YouTube Uploader\vMix YouTube Uploader\` (stores `settings.json`, `recordings.db`, `webhooks.db`, and rotating logs under `logs\uploader.log`).
+- **App data folder:** `%LOCALAPPDATA%\vMix YouTube Uploader\vMix YouTube Uploader\` (stores `settings.json`, `queue.sqlite3`, `webhooks.sqlite3`, downloaded updates under `updates\`, and rotating logs under `logs\uploader.log`).
 - **OAuth credentials & refresh tokens:** Stored in **Windows Credential Manager** via `keyring` (no plaintext fallback; never stored next to the EXE).
 - **Webhook authentication headers:** Encrypted per Windows user via **Windows DPAPI**.
 
@@ -55,6 +70,18 @@ If you are upgrading from an earlier version that only authorized YouTube, open 
 
 ---
 
+## Daily Use
+
+The app lives in the Windows system tray. Closing a window does not exit the app; use **Exit** in the tray menu when you want to quit.
+
+1. Finish a recording in vMix, or click **Add Video** in **Open Upload Queue** to add an existing file.
+2. The review window opens for the completed recording. If it is closed, open **Open Upload Queue** from the tray menu, select the recording, and click **Upload**.
+3. Check the YouTube channel, title, description, privacy (default **Private**), and optional playlist. Confirm to approve the upload, choose **Later** to review it later, or **Skip** to skip it. Nothing uploads without your approval.
+4. Follow upload and transcription progress in the Queue window. Transcription and Google Drive uploads are described in [Transcription & Google Drive Workflow](#transcription--google-drive-workflow).
+5. Use the tray menu to open **Settings**, pause or resume monitoring, check for updates, view logs, or exit.
+
+---
+
 ## Transcription & Google Drive Workflow
 
 1. **Trigger & Delay:** When a recording finishes and passes file readiness checks, the worker schedules transcription for `now + transcription_delay_minutes` (default **5 minutes**, configurable from `0` to `1440` minutes in **Settings → Transcription & Drive**).
@@ -78,9 +105,48 @@ Open **Settings** from the system tray menu or the Queue window header:
 | **Files** | Watched recording folders and allowed file extensions (used only when vMix trigger is disabled). |
 | **Triggers** | **vMix** (default): enable/disable vMix mode, API URL (default `http://127.0.0.1:8088/api/`), poll interval, and live **Test connection**. **Stability Trigger** (filesystem mode only): stability period (default 60s) and periodic scan interval. |
 | **Webhooks** | Add/remove HTTP endpoints, encrypted custom auth headers (e.g. `Authorization: Bearer ...`, `X-API-Key`), and subscribed lifecycle events (`recording_detected`, `recording_completed`, `upload_started`, `upload_completed`, `upload_failed`, `error`). |
-| **General** | Tray notifications toggle and default video description template. |
+| **General** | Tray notifications toggle, default video description template, and **Updates** (automatic update checks, current version, last checked time, **Check for updates now**). |
 | **YouTube** | Import Desktop OAuth client JSON, **Connect / Refresh channel**, view connected channel, or **Disconnect**. |
 | **Transcription & Drive** | Enable/disable automatic transcription, post-recording delay (minutes), Whisper model (`large-v3-turbo`, `large-v3`, `medium`, `small`, `base`, or custom), optional language code (blank = auto-detect), and **Browse Google Drive…** folder picker with live `<Folder>/<YYYYMMDD> Transcripts` preview. |
+
+---
+
+## Updates
+
+The app checks [GitHub Releases](https://github.com/noctividus/youtube-uploader/releases) for newer stable versions and updates itself only after you click **Update now**. If you are still on v0.3.0 or earlier, first do the one-time manual install described in [Installation & First-Run Setup](#installation--first-run-setup).
+
+### Checking for updates
+
+- **Automatic checks:** The app checks about 15 seconds after startup and then every 24 hours while it is running. Checks run in the background. If you are reviewing a recording when an automatic check finds an update, the update dialog waits until the review window closes.
+- **Turning automatic checks on or off:** In **Settings → General → Updates**, select or clear **Automatically check for updates** and click **Save**. It is on by default. The same section shows the current version and when the app last checked.
+- **Manual checks:** Choose **Check for Updates…** from the system tray menu, or click **Check for updates now** in **Settings → General → Updates**. Manual checks work even when automatic checks are off, and they also show a version you previously chose to skip.
+
+### The update dialog
+
+When a newer version is available, the dialog shows the new and current versions, the download size, and the release notes.
+
+| Button | What it does |
+| --- | --- |
+| **Update now** | Downloads and verifies the installer, then installs it and restarts the app. |
+| **Later** | Closes the dialog without downloading anything. The update is offered again at a later automatic check or a manual check. |
+| **Skip this version** | Closes the dialog and stops automatic checks from offering this version. A newer version will still be offered automatically. |
+
+### Download, verification, and restart
+
+1. The dialog shows download progress. **Cancel download** stops the download; **Retry** resumes it.
+2. The app compares the downloaded installer with the SHA-256 checksum in that release's `SHA256SUMS.txt`. Only a matching file is installed. If the checksum does not match, the downloaded file is deleted and nothing is installed. If the checksum file is missing, the update also stops.
+3. The app closes, installs the update silently, and **starts again automatically**. Your settings, queue history, and Google credentials are preserved. Windows itself does not need to restart.
+
+### If an upload or transcription is running
+
+The update never interrupts a YouTube upload (including an approved upload that has not finished), a transcription, or a Google Drive upload. After the download is verified, the app tells you what is still running:
+
+- **Install when finished:** the app installs the update and restarts automatically once that work is done.
+- **Postpone update:** keeps the current version running. Choose **Check for Updates…** later to install the update that was already downloaded.
+
+Your queue and approvals are not changed by the update.
+
+If you run the app from source, it can still check for updates, but **Update now** is disabled. Update the source checkout instead.
 
 ---
 
@@ -102,6 +168,13 @@ python -m venv .venv
 
 Use `--data-dir <path>` to run with an isolated temporary state directory.
 
+To test the update check without opening the app (writes JSON to the given file, or prints it from source):
+
+```powershell
+.\.venv\Scripts\python.exe -m vmix_youtube_uploader --check-update
+.\dist\vMixYouTubeUploader\vMixYouTubeUploader.exe --check-update C:\temp\update-check.json
+```
+
 ### Running the Offline Test Suite
 
 ```powershell
@@ -120,9 +193,10 @@ Releases are built locally on Windows (no CI builds). Requires [Inno Setup 6/7](
 .\scripts\build.ps1
 ```
 
-The build script verifies pinned dependencies in `requirements-build.lock`, runs `pip check` and the full `pytest` suite, exports icons, builds the PyInstaller bundle (including NVIDIA cuBLAS/cuDNN/NVRTC DLLs, Silero VAD `.onnx`, `ffmpeg.exe`, and YouTube + Drive API discovery docs), runs the frozen `--self-test`, compiles the Inno Setup installer, creates the portable ZIP, and writes `SHA256SUMS.txt` and `RELEASE-NOTES.md` into ignored `releases\<version>\`.
+The build script verifies pinned dependencies in `requirements-build.lock`, runs `pip check` and the full `pytest` suite, exports icons, builds the PyInstaller bundle (including NVIDIA cuBLAS/cuDNN/NVRTC DLLs, Silero VAD `.onnx`, `ffmpeg.exe`, and YouTube + Drive API discovery docs), runs the frozen `--self-test`, compiles the Inno Setup installer, and puts the installer, `SHA256SUMS.txt`, and `RELEASE-NOTES.md` into ignored `releases\<version>\`.
 
-- **Expected artifact sizes** (with bundled CUDA + FFmpeg): ~1.15 GB Setup EXE, ~1.60 GB Portable ZIP.
+- **Release files:** Upload only the Setup EXE (~1.15 GB with bundled CUDA + FFmpeg) and `SHA256SUMS.txt` as release assets; `RELEASE-NOTES.md` is the text of the release.
+
 - `scripts\build.ps1` **never** tags, pushes, or publishes. Publishing to GitHub Releases is only triggered explicitly via `scripts\publish_release.py` or the VS Code **Uploader: Build and publish GitHub release** task.
 
 ---
@@ -134,3 +208,7 @@ The build script verifies pinned dependencies in `requirements-build.lock`, runs
 - **Transcription running slowly (CPU fallback):** Check `logs\uploader.log` for CUDA initialization details. An NVIDIA GPU with a current CUDA 12-compatible driver is required for `float16` GPU acceleration; otherwise the engine automatically falls back to CPU `int8`.
 - **Ambiguous upload failure ("I checked YouTube Studio…"):** If a network drop or restart occurs mid-upload and the resumable session cannot be verified, the app blocks automatic retries to prevent duplicate videos. Check YouTube Studio first, then check the confirmation box in the Review window if you want to retry.
 - **Logs & state location:** Click **View Logs** in the tray menu, or open `%LOCALAPPDATA%\vMix YouTube Uploader\vMix YouTube Uploader\logs\uploader.log`.
+- **Update check fails or says rate limited:** Update checks use the unauthenticated public GitHub API, which limits requests per IP address. Wait and try **Check for updates now** later, or download the release from the [releases page](https://github.com/noctividus/youtube-uploader/releases). Network or certificate errors are logged in `logs\uploader.log`.
+- **SHA-256 verification failed:** The downloaded installer did not match `SHA256SUMS.txt` and was deleted. Try again; if it repeats, download the installer manually from the releases page.
+- **Update downloaded but not installed:** If you chose **Postpone update** while work was running, use **Check for Updates…** later to install the already downloaded and verified installer.
+- **Update fails to install or the app does not reopen:** Check `updates\<version>\install.log` in the app data folder, or install the latest release manually as described in [Installation & First-Run Setup](#installation--first-run-setup).

@@ -21,7 +21,7 @@ def pipeline(tmp_path, monkeypatch):
     folder.mkdir(parents=True)
     sums = []
     assets = []
-    for suffix in ("setup.exe", "portable.zip"):
+    for suffix in ("setup.exe",):
         path = folder / f"vMixYouTubeUploader-0.1.0-windows-x64-{suffix}"
         path.write_bytes(b"test asset")
         sums.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}")

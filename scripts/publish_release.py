@@ -45,8 +45,7 @@ def source_state():
 
 def release_files(version):
     folder = ROOT / "releases" / version
-    names = [f"vMixYouTubeUploader-{version}-windows-x64-setup.exe",
-             f"vMixYouTubeUploader-{version}-windows-x64-portable.zip"]
+    names = [f"vMixYouTubeUploader-{version}-windows-x64-setup.exe"]
     expected = {}
     for name in names:
         with (folder / name).open("rb") as stream:
@@ -56,7 +55,7 @@ def release_files(version):
         digest, name = line.split("  ", 1)
         recorded[name] = digest
     if recorded != expected:
-        raise RuntimeError("Release checksums do not match the installer and ZIP; publication stopped.")
+        raise RuntimeError("Release checksums do not match the installer; publication stopped.")
     notes = folder / "RELEASE-NOTES.md"
     if not notes.read_text(encoding="utf-8").strip():
         raise RuntimeError("Release notes are empty.")

@@ -83,6 +83,18 @@ The video ID and URL are persisted as soon as creation succeeds, before optional
 - **QSS & Semantic Roles:** Dynamic Qt properties (`variant="primary" | "danger"`, `role="title" | "section" | "muted" | "mono" | "error" | "warning" | "success" | "live"`) style buttons, underline `QTabBar` tabs, recessed inputs, slim 8px scrollbars, and 6px gradient cue progress bars. `status_color()` and `transcript_color()` apply semantic foreground colors to Queue table cells.
 - **Windows Dark Title Bar:** An app-level event filter calls `apply_dark_titlebar()` (`dwmapi.DwmSetWindowAttribute` with `DWMWA_USE_IMMERSIVE_DARK_MODE = 20`, fallback `19`) on top-level window `Show` events, safely guarded as a no-op on non-Windows or headless/offscreen runs.
 
+## GitHub Releases updater
+
+`updater.py` checks `https://api.github.com/repos/noctividus/youtube-uploader/releases/latest` without authentication (descriptive User-Agent, timeouts, ETag/`If-None-Match`, and graceful handling of 403/429 rate limits and network errors). Drafts, prereleases, and unparsable tags are ignored. Versions are compared numerically (`v0.4.0` → `0.4.0`, prereleases sort before the final release). The running version comes from package metadata, falling back to the frozen EXE version resource; the build bundles the app's own distribution metadata.
+
+`UpdateManager` (GUI thread coordination only) starts a check about 15 seconds after startup and every 24 hours when `Settings.auto_check_updates` is enabled, plus manual checks from Settings and the tray menu. HTTP runs on daemon threads and reports back through Qt signals. Check state (ETag, last checked time, skipped version) is stored in `updates.json` in the per-user data directory, separate from `settings.json`, so saving Settings cannot clobber it. The last release payload is cached in `updates-latest.json` so a 304 response can still be evaluated. Automatic prompts wait while a review window is open, to avoid overlapping approval windows.
+
+On **Update now**, the Setup asset is downloaded to `updates/<version>/` with `.part` files and HTTP Range resume, progress reporting, and cancellation. `SHA256SUMS.txt` is fetched and the SHA-256 must match before install; a mismatch deletes the download. Before launching Setup, `active_jobs()` checks the worker's YouTube/Drive and transcription busy flags and queue records that are uploading, approved/queued, transcribing, or uploading to Drive. If any are active, the user chooses to install when they finish (polled every 3 seconds) or postpone. The updater never writes queue, approval, or upload state.
+
+Installation writes `apply-update.cmd`, which waits for the app process to exit (up to 3 minutes) and then runs the installer with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /SP- /RELAUNCH=1`. The app then shuts down through its normal clean shutdown. `installer.iss` relaunches the app after a silent install only when `/RELAUNCH=1` is passed, and `CloseApplications=yes` lets Restart Manager close a lingering instance. Every packaged (frozen) copy uses this installer path. When the app runs unfrozen from source, installation is disabled and the dialog shows a message.
+
+`--check-update [FILE]` performs one check, prints JSON (and writes it to FILE), and exits. It is used to verify GitHub API access and TLS in the frozen build.
+
 ## Webhook delivery
 
 The monitoring worker snapshots selected endpoints into a separate durable SQLite outbox when an event occurs. A dedicated HTTP thread delivers JSON without blocking monitoring, transcription, or uploads. Headers use current-user Windows DPAPI encryption, retries preserve the event ID (at-least-once delivery, 3-attempt limit), and HTTP redirects, ambient netrc, and environment proxies are disabled.
@@ -93,7 +105,7 @@ The queue file picker submits `add_video` to the worker. `ManualQueue` validates
 
 ## Local Windows releases
 
-`scripts/build.ps1` drives `scripts/build_release.py`: dependency/version checks against `requirements-build.lock`, `pip check`, offline `pytest`, icon exports, a PyInstaller folder bundle (`packaging/uploader.spec`), a frozen `--self-test`, then Inno Setup and a portable ZIP.
+`scripts/build.ps1` drives `scripts/build_release.py`: dependency/version checks against `requirements-build.lock`, `pip check`, offline `pytest`, icon exports, a PyInstaller folder bundle (`packaging/uploader.spec`), a frozen `--self-test`, then Inno Setup. Each release publishes only the setup EXE and a `SHA256SUMS.txt` containing its checksum.
 
 `packaging/uploader.spec` explicitly collects:
 - Application icon (`app.ico`) and Windows keyring backend.

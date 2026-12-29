@@ -253,6 +253,7 @@ class SettingsWindow(QDialog):
     vmix_test_requested = Signal(str)
     youtube_requested = Signal(object)
     drive_folders_requested = Signal(object)
+    check_updates_requested = Signal()
 
     def __init__(self, settings: Settings):
         super().__init__()
@@ -393,6 +394,28 @@ class SettingsWindow(QDialog):
         self.description.setMaximumHeight(95)
         form.addRow("Default description", self.description)
         general_layout.addLayout(form)
+
+        updates_group = QGroupBox("Updates")
+        updates_form = QFormLayout(updates_group)
+        self.auto_check_updates = QCheckBox("Automatically check for updates")
+        self.auto_check_updates.setChecked(settings.auto_check_updates)
+        self.auto_check_updates.setToolTip("Checks GitHub Releases shortly after startup and every 24 hours. "
+                                           "Updates are never installed without your confirmation.")
+        updates_form.addRow(self.auto_check_updates)
+        from .updater import installed_version
+        self.update_version_label = QLabel(installed_version())
+        updates_form.addRow("Current version", self.update_version_label)
+        self.update_status_label = QLabel("Last checked: Never")
+        self.update_status_label.setWordWrap(True)
+        set_widget_role(self.update_status_label, "muted")
+        updates_form.addRow(self.update_status_label)
+        self.check_updates_button = QPushButton("Check for updates now")
+        self.check_updates_button.clicked.connect(self.check_updates_requested.emit)
+        updates_row = QHBoxLayout()
+        updates_row.addWidget(self.check_updates_button)
+        updates_row.addStretch()
+        updates_form.addRow(updates_row)
+        general_layout.addWidget(updates_group)
         general_layout.addStretch()
 
         youtube_tab = QWidget()
@@ -594,6 +617,7 @@ class SettingsWindow(QDialog):
             transcription_language=self.transcription_language.text().strip(),
             drive_folder_id=self._drive_folder_id,
             drive_folder_name=self._drive_folder_name,
+            auto_check_updates=self.auto_check_updates.isChecked(),
         )
 
     def save(self) -> None:

@@ -42,6 +42,9 @@ for exe_name in ("ffmpeg.exe", "ffprobe.exe"):
 for dll in sorted(ffmpeg_bin.glob("*.dll")):
     binaries.append((str(dll), "ffmpeg"))
 
+datas += copy_metadata("vmix-youtube-uploader")
+datas += collect_data_files("certifi")
+
 for package in (
     "google-api-python-client", "google-auth-httplib2", "httplib2", "google-auth", "keyring",
     "faster-whisper", "ctranslate2", "onnxruntime", "huggingface-hub", "tokenizers",
@@ -54,6 +57,7 @@ a = Analysis(
         "keyring.backends.Windows", "win32ctypes.pywin32",
         "googleapiclient.discovery_cache.documents",
         "faster_whisper", "ctranslate2", "onnxruntime", "numpy",
+    "certifi", "vmix_youtube_uploader.updater",
     ],
     excludes=["tkinter", "pytest", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets"],
     noarchive=False,
